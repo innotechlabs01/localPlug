@@ -1,11 +1,8 @@
 # Multi-stage build for Next.js (pnpm monorepo)
-FROM node:22-alpine AS base
-
-# Native dependencies required by @libsql/client & sharp on Alpine
-RUN apk add --no-cache libc6-compat
+FROM node:22-slim AS base
 
 # dumb-init forwards SIGTERM to the Next.js process so containers stop cleanly
-RUN apk add --no-cache dumb-init
+RUN apt-get update && apt-get install -y --no-install-recommends dumb-init && rm -rf /var/lib/apt/lists/*
 
 # Enable pnpm matching packageManager version
 ENV PNPM_HOME="/pnpm"
@@ -46,10 +43,10 @@ ENV NODE_ENV=production
 RUN pnpm build
 
 # Production stage
-FROM node:22-alpine AS runner
+FROM base AS runner
 WORKDIR /app
 
-RUN apk add --no-cache libc6-compat dumb-init
+RUN apt-get update && apt-get install -y --no-install-recommends dumb-init && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
