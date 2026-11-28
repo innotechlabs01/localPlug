@@ -1,11 +1,8 @@
 # Multi-stage build for Next.js (pnpm monorepo)
-FROM node:22-alpine AS base
-
-# Native dependencies required by @libsql/client & sharp on Alpine
-RUN apk add --no-cache libc6-compat
+FROM node:22-slim AS base
 
 # dumb-init forwards SIGTERM to the Next.js process so containers stop cleanly
-RUN apk add --no-cache dumb-init
+RUN apt-get update && apt-get install -y --no-install-recommends dumb-init && rm -rf /var/lib/apt/lists/*
 
 # Enable pnpm matching packageManager version
 ENV PNPM_HOME="/pnpm"
@@ -15,35 +12,17 @@ RUN corepack enable && corepack prepare pnpm@10.30.1 --activate
 # Dependencies stage
 FROM base AS deps
 WORKDIR /app
-
-# Copy root and workspace manifests so pnpm resolves all workspace packages
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY apps/worker/package.json ./apps/worker/package.json
-COPY packages/auth/package.json ./packages/auth/package.json
-COPY packages/communication/package.json ./packages/communication/package.json
-COPY packages/config/package.json ./packages/config/package.json
-COPY packages/db/package.json ./packages/db/package.json
-COPY packages/domains/_services/package.json ./packages/domains/_services/package.json
-COPY packages/events/package.json ./packages/events/package.json
-COPY packages/shared/package.json ./packages/shared/package.json
-COPY packages/types/package.json ./packages/types/package.json
-COPY packages/validation/package.json ./packages/validation/package.json
-
-# Install dependencies ignoring husky prepare hook
+COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --ignore-scripts
-
-# Rebuild native/allowed dependencies (sharp, unrs-resolver)
-RUN pnpm rebuild
 
 # Build stage
 FROM base AS builder
 WORKDIR /app
-
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
 # Re-link workspace packages after copying full source tree
-RUN pnpm install --frozen-lockfile --offline --ignore-scripts
+RUN pnpm install --frozen-lockfile --ignore-scripts
 
 # Build-time public environment values. NEXT_PUBLIC_* vars are inlined into the
 # browser bundle at build time, so set them via --build-arg for real deployments.
@@ -64,10 +43,10 @@ ENV NODE_ENV=production
 RUN pnpm build
 
 # Production stage
-FROM node:22-alpine AS runner
+FROM base AS runner
 WORKDIR /app
 
-RUN apk add --no-cache libc6-compat dumb-init
+RUN apt-get update && apt-get install -y --no-install-recommends dumb-init && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
