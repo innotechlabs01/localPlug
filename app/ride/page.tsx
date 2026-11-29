@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import Link from 'next/link'
 import { useAuth, SignInButton } from '@clerk/nextjs'
-import RideMap from '@/app/components/ui/ride-map'
+import RideMap, { type RideMapPoint } from '@/app/components/ui/ride-map'
 import AddressAutocomplete, { type AddressSuggestion } from '@/app/components/ui/address-autocomplete'
 import { calculateRideQuote } from '@/lib/rides/fare'
 import { LOCAL_PLACES } from '@/lib/rides/places'
@@ -122,6 +122,8 @@ export default function RideAppPage() {
   const [followGps, setFollowGps] = useState(true)
   const [pwaStandalone, setPwaStandalone] = useState(false)
   const followGpsRef = useRef(true)
+  // ID del watchPosition activo para poder limpiarlo al desmontar el efecto.
+  const watchIdRef = useRef<number | null>(null)
   const [pickupAddress, setPickupAddress] = useState(GPS_PICKUP)
   const [pickupPlace, setPickupPlace] = useState<AddressSuggestion | null>(null)
   const [destination, setDestination] = useState('')
@@ -206,7 +208,9 @@ export default function RideAppPage() {
   // waypoints in display order, so the reported distance already includes them.
   useEffect(() => {
     const query = destination.trim()
-    if (query.length < 4 || isAirportDestination) {
+    const hasValidDestination =
+      destinationPlace?.lat != null && destinationPlace?.lng != null
+    if (!hasValidDestination || isAirportDestination) {
       setRouteStatus('idle')
       setRouteCoordinates([])
       setRouteDurationMin(null)
@@ -260,6 +264,18 @@ export default function RideAppPage() {
     return () => media.removeEventListener('change', sync)
   }, [])
 
+  // Reads the current geolocation permission state without triggering a
+  // browser prompt. Returns null when the Permissions API is unavailable.
+  const checkGpsPermission = useCallback(async (): Promise<PermissionState | null> => {
+    if (!('geolocation' in navigator) || !('permissions' in navigator)) return null
+    try {
+      const status = await navigator.permissions.query({ name: 'geolocation' })
+      return status.state
+    } catch {
+      return null
+    }
+  }, [])
+
   // watchPosition both requests permission and keeps the A pin current while
   // the rider is moving. Manual pickup selection stops following the device.
   useEffect(() => {
@@ -271,21 +287,43 @@ export default function RideAppPage() {
       setGpsState('unavailable')
       return
     }
-    setGpsState('prompt')
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        if (!followGpsRef.current) return
-        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude })
-        setGpsState('granted')
-        setPickupPlace(null)
-        setPickupAddress(GPS_PICKUP)
-      },
-      (err) => {
-        setGpsState(err.code === err.PERMISSION_DENIED ? 'denied' : 'unavailable')
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
-    )
-    return () => navigator.geolocation.clearWatch(watchId)
+
+    let mounted = true
+    watchIdRef.current = null
+
+    ;(async () => {
+      // Never start watchPosition blindly: after a denial the browser won't
+      // re-prompt, so we surface the denied state instead of failing silently.
+      const state = await checkGpsPermission()
+      if (!mounted) return
+      if (state === 'denied') {
+        setGpsState('denied')
+        return
+      }
+      setGpsState('prompt')
+      watchIdRef.current = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (!followGpsRef.current) return
+          setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude })
+          setGpsState('granted')
+          setPickupPlace(null)
+          setPickupAddress(GPS_PICKUP)
+        },
+        (err) => {
+          if (!mounted) return
+          setGpsState(err.code === err.PERMISSION_DENIED ? 'denied' : 'unavailable')
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
+      )
+    })()
+
+    return () => {
+      mounted = false
+      if (watchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(watchIdRef.current)
+        watchIdRef.current = null
+      }
+    }
   }, [])
 
   // Quick destination chips are position-aware road distances, not fixed copy.
@@ -301,13 +339,25 @@ export default function RideAppPage() {
     return () => { cancelled = true }
   }, [coords.lat, coords.lng])
 
-  const requestGps = () => {
+  const requestGps = async () => {
     setGpsFollow(true)
-    setGpsState('prompt')
     if (!('geolocation' in navigator)) {
       setGpsState('unavailable')
       return
     }
+
+    const state = await checkGpsPermission()
+    if (state === 'denied') {
+      // The browser won't re-prompt after a denial; guide the user to the
+      // site settings instead of calling getCurrentPosition (which fails).
+      alert(
+        'Para activar la ubicación, haz clic en el ícono de candado 🔒 en la barra de direcciones de tu navegador, busca "Ubicación" y cámbialo a "Permitir". Luego vuelve y presiona Activar GPS.',
+      )
+      setGpsState('denied')
+      return
+    }
+
+    setGpsState('prompt')
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude })
@@ -463,13 +513,22 @@ export default function RideAppPage() {
   const rideRefunded = String(activeRide?.paymentStatus || '').toLowerCase() === 'refunded'
   const rideAwaitingPayment = !activeRide || String(activeRide.paymentStatus || '') === 'pending'
 
+  const stopsWithCoords: RideMapPoint[] = stops
+    .filter((s) => s.lat != null && s.lng != null && s.label.trim())
+    .map((s) => ({
+      lat: s.lat!,
+      lng: s.lng!,
+      label: s.label.trim(),
+    }))
+
   return (
     <div className="relative h-dvh w-full overflow-hidden bg-[#0b0d14] text-[#f0f2f5] flex flex-col">
-      {/* Full-bleed map: A = pickup, B = destination, D = assigned driver */}
+      {/* Full-bleed map: A = pickup, B = destination, C.. = stops, D = driver */}
       <div className="absolute inset-0 z-0">
         <RideMap
           pickup={pickupPoint}
           destination={destinationPoint}
+          stops={stopsWithCoords}
           driver={driverPoint}
           routeCoordinates={routeCoordinates}
         />
@@ -738,10 +797,13 @@ export default function RideAppPage() {
                       setPickupAddress(value.trim() ? value : GPS_PICKUP)
                     }}
                     onSelect={suggestion => {
-                      if (!suggestion) return
+                      if (!suggestion || suggestion.lat == null || suggestion.lng == null) return
+                      const lat = Number(suggestion.lat)
+                      const lng = Number(suggestion.lng)
+                      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return
                       setGpsFollow(false)
                       setPickupPlace(suggestion)
-                      setCoords({ lat: suggestion.lat, lng: suggestion.lng })
+                      setCoords({ lat, lng })
                       setPickupAddress(suggestion.label)
                     }}
                     placeholder="¿Dónde te recogemos? (GPS o dirección)"
@@ -756,7 +818,7 @@ export default function RideAppPage() {
                 {gpsState === 'denied' && (
                   <button
                     type="button"
-                    onClick={requestGps}
+                    onClick={() => void requestGps()}
                     className="ml-8 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[10px] font-semibold text-amber-200"
                   >
                     Permitir ubicación del dispositivo
