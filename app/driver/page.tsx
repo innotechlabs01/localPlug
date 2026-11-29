@@ -94,6 +94,7 @@ export default function DriverPage() {
   const [gpsStatus, setGpsStatus] = useState<string>('')
   const [panicConfirm, setPanicConfirm] = useState(false)
   const [panicSent, setPanicSent] = useState(false)
+  const [confirmingOnline, setConfirmingOnline] = useState(false)
 
   const [form, setForm] = useState({
     name: '', phone: '', email: '', vehicle: '', plate: '', category: 'standard',
@@ -152,7 +153,7 @@ export default function DriverPage() {
   useEffect(() => {
     if (!driver?.profile_complete) return
     fetchAssignments()
-    const interval = setInterval(fetchAssignments, 30000)
+    const interval = setInterval(fetchAssignments, 60000)
     return () => clearInterval(interval)
   }, [driver?.profile_complete, fetchAssignments])
 
@@ -164,7 +165,7 @@ export default function DriverPage() {
     'driver.en_route': () => { fetchAssignments() },
     'trip.pickedup': () => { fetchAssignments() },
     'driver.trip_completed': () => { fetchAssignments() },
-  }, { pollMs: 10000 })
+  }, { pollMs: 20000 })
 
   const handleSave = async () => {
     setSaving(true)
@@ -221,8 +222,11 @@ export default function DriverPage() {
     return () => navigator.geolocation.clearWatch(watchId)
   }, [isOnline])
 
-  const handleToggleOnline = async () => {
-    if (togglingOnline) return
+  const handleToggleOnline = () => {
+    setConfirmingOnline(true)
+  }
+
+  const confirmToggleOnline = async () => {
     setTogglingOnline(true)
     try {
       const nextOnline = !isOnline
@@ -233,13 +237,16 @@ export default function DriverPage() {
       })
       if (res.ok) {
         setIsOnline(nextOnline)
+        setConfirmingOnline(false)
         if (!nextOnline) {
           setGpsStatus('')
           fetch('/api/driver/location', { method: 'DELETE' }).catch(() => {})
         }
+      } else {
+        setConfirmingOnline(false)
       }
     } catch {
-      // ignore
+      setConfirmingOnline(false)
     } finally {
       setTogglingOnline(false)
     }
@@ -1027,11 +1034,79 @@ export default function DriverPage() {
               </div>
             )}
           </div>
-        </>
-      )}
-    </div>
-  )
-}
+        </>)}
+        {/* Modal: confirmar conectar / desconectar conductor */}
+        {confirmingOnline && (
+          <div
+            style={{
+              position: 'fixed', inset: 0, zIndex: 9999,
+              background: 'rgba(0,0,0,0.45)', backdropFilter: 'blur(4px)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}
+            onClick={() => setConfirmingOnline(false)}
+          >
+            <div
+              style={{
+                background: 'var(--surface)', border: '1px solid var(--border)',
+                borderRadius: 12, padding: 24, maxWidth: 420, width: '90%',
+                boxShadow: 'var(--shadow-elevated)',
+                display: 'flex', flexDirection: 'column', gap: 16,
+              }}
+              onClick={e => e.stopPropagation()}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, color: 'var(--fg)', margin: 0 }}>
+                  {isOnline ? 'Desconectarse como conductor' : 'Conectarse como conductor'}
+                </h2>
+                <button
+                  onClick={() => setConfirmingOnline(false)}
+                  style={{
+                    background: 'none', border: 'none', color: 'var(--fg-muted)',
+                    cursor: 'pointer', padding: 4, borderRadius: 6,
+                  }}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </div>
+              <p style={{ fontSize: 13, color: 'var(--fg-muted)', margin: 0, lineHeight: 1.5 }}>
+                {isOnline
+                  ? '¿Estás seguro de que quieres desconectarte? No recibirás nuevas asignaciones mientras estés desconectado.'
+                  : '¿Estás seguro de que quieres conectarte como conductor y comenzar a recibir asignaciones?'}
+              </p>
+              <div style={{ display: 'flex', gap: 10 }}>
+                <button
+                  onClick={() => { setConfirmingOnline(false); confirmToggleOnline() }}
+                  disabled={togglingOnline}
+                  style={{
+                    flex: 1, padding: '10px 16px', borderRadius: 8,
+                    background: 'var(--accent-gold)', color: 'var(--bg-dark)',
+                    border: 'none', fontSize: 14, fontWeight: 700,
+                    cursor: togglingOnline ? 'not-allowed' : 'pointer',
+                    opacity: togglingOnline ? 0.6 : 1,
+                  }}
+                >
+                  {togglingOnline ? 'Procesando...' : isOnline ? 'Sí, desconectarme' : 'Sí, conectarme'}
+                </button>
+                <button
+                  onClick={() => setConfirmingOnline(false)}
+                  style={{
+                    flex: 1, padding: '10px 16px', borderRadius: 8,
+                    background: 'transparent', color: 'var(--fg)',
+                    border: '1px solid var(--border)', fontSize: 14, fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
 
 function Input({ label, value, onChange, type = 'text' }: { label: string; value: string; onChange: (v: string) => void; type?: string }) {
   const [focused, setFocused] = useState(false)

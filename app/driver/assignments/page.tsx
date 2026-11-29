@@ -81,7 +81,7 @@ export default function DriverAssignmentsPage() {
 
   useEffect(() => {
     fetchAssignments()
-    const interval = setInterval(fetchAssignments, 15000)
+    const interval = setInterval(fetchAssignments, 30000)
     return () => clearInterval(interval)
   }, [fetchAssignments])
 
@@ -93,7 +93,7 @@ export default function DriverAssignmentsPage() {
     'trip.pickedup': () => { fetchAssignments() },
     'driver.trip_completed': () => { fetchAssignments() },
     'driver.trip_cancelled': () => { fetchAssignments() },
-  }, { pollMs: 8000 })
+  }, { pollMs: 15000 })
 
   const handleDriverAction = async (
     assignmentId: number,
