@@ -37,11 +37,22 @@ export default function AddressAutocomplete({
   const listId = useId()
   const containerRef = useRef<HTMLDivElement>(null)
   const selectedLabelRef = useRef<string | null>(null)
+  const sessionTokenRef = useRef<string | null>(null)
   const [suggestions, setSuggestions] = useState<AddressSuggestion[]>([])
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [resolving, setResolving] = useState<string | null>(null) // place_id being resolved
   const [highlighted, setHighlighted] = useState(0)
+
+  const getSessionToken = () => {
+    if (!sessionTokenRef.current) {
+      sessionTokenRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+    }
+    return sessionTokenRef.current
+  }
 
   useEffect(() => {
     const query = value.trim()
@@ -66,7 +77,10 @@ export default function AddressAutocomplete({
     setOpen(false)
     setLoading(true)
     const timer = window.setTimeout(() => {
-      fetch(`/api/places/autocomplete?q=${encodeURIComponent(query)}`)
+      const sessionToken = getSessionToken()
+      fetch(
+        `/api/places/autocomplete?q=${encodeURIComponent(query)}&session_token=${encodeURIComponent(sessionToken)}`,
+      )
         .then((res) => (res.ok ? res.json() : { suggestions: [] }))
         .then((data) => {
           if (cancelled) return
@@ -117,10 +131,11 @@ export default function AddressAutocomplete({
     // them from the Place Details endpoint before notifying the parent.
     if ((suggestion.lat == null || suggestion.lng == null) && suggestion.id) {
       setResolving(suggestion.id)
+      const sessionToken = sessionTokenRef.current
       try {
-        const res = await fetch(
-          `/api/places/details?place_id=${encodeURIComponent(suggestion.id)}`,
-        )
+        const params = new URLSearchParams({ place_id: suggestion.id })
+        if (sessionToken) params.set('session_token', sessionToken)
+        const res = await fetch(`/api/places/details?${params.toString()}`)
         if (res.ok) {
           const data = await res.json()
           if (data.success && data.lat != null && data.lng != null) {
@@ -135,7 +150,10 @@ export default function AddressAutocomplete({
         // Ignore fetch errors; proceed with whatever we have
       } finally {
         setResolving(null)
+        sessionTokenRef.current = null
       }
+    } else {
+      sessionTokenRef.current = null
     }
 
     onSelect(finalSuggestion)
