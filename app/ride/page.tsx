@@ -7,6 +7,7 @@ import RideMap, { type RideMapPoint, type DriverMapPoint } from '@/app/component
 import AddressAutocomplete, { type AddressSuggestion } from '@/app/components/ui/address-autocomplete'
 import { calculateRideQuote } from '@/lib/rides/fare'
 import { LOCAL_PLACES } from '@/lib/rides/places'
+import { useToast } from '@/lib/admin/toast-context'
 
 interface PricingRule {
   category: string
@@ -146,11 +147,13 @@ export default function RideAppPage() {
   const [rideToken, setRideToken] = useState<string | null>(null)
   const [activeRide, setActiveRide] = useState<ActiveRide | null>(null)
   const [rideTerminal, setRideTerminal] = useState(false)
+  const [canceling, setCanceling] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [history, setHistory] = useState<RideHistoryItem[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [availableDrivers, setAvailableDrivers] = useState<DriverMapPoint[]>([])
+  const { showToast } = useToast()
 
   // A ref keeps the long-lived watchPosition callback in sync with the UI flag.
   const setGpsFollow = useCallback((value: boolean) => {
@@ -508,7 +511,32 @@ export default function RideAppPage() {
     setRideToken(null)
     setActiveRide(null)
     setRideTerminal(false)
+    setCanceling(false)
     try { localStorage.removeItem('lp_active_ride') } catch { /* ignore */ }
+  }
+
+  const cancelRide = async () => {
+    if (!activeRideId || canceling) return
+    setCanceling(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/rides/${activeRideId}/cancel`, {
+        method: 'POST',
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setError(data.error || 'No se pudo cancelar la reserva')
+        return
+      }
+      setRideTerminal(true)
+      setActiveRide(null)
+      setError(null)
+      showToast('Reserva cancelada y reembolso procesado')
+    } catch {
+      setError('Error de red al cancelar')
+    } finally {
+      setCanceling(false)
+    }
   }
 
   const pickupPoint: MapPoint | null = pickupPlace
@@ -782,6 +810,21 @@ export default function RideAppPage() {
                 <span className="truncate max-w-[65%]">{activeRide?.destinationAddress || destination}</span>
                 <strong className="text-white">${Number(activeRide?.price || estimatedPrice).toFixed(2)} USD</strong>
               </div>
+
+              {!rideCancelled && activeRide?.paymentStatus !== 'refunded' && (
+                <div className="mt-3">
+                  <button
+                    onClick={cancelRide}
+                    disabled={canceling}
+                    className="w-full py-2.5 rounded-xl border border-red-500/30 bg-red-500/10 text-red-400 text-xs font-bold hover:bg-red-500/20 transition-all"
+                  >
+                    {canceling ? 'Cancelando...' : 'Cancelar viaje'}
+                  </button>
+                  <p className="text-[10px] text-red-500/70 mt-1 text-center">
+                    El reembolso se procesará en 5-10 días hábiles
+                  </p>
+                </div>
+              )}
 
               {!isSignedIn && (
                 <div className="p-3 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2">
