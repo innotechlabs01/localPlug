@@ -1,9 +1,11 @@
 import type { Metadata } from 'next'
+import Head from 'next/head'
 import { cookies } from 'next/headers'
 import { ClerkProvider } from '@clerk/nextjs'
 import { Playfair_Display, Plus_Jakarta_Sans } from 'next/font/google'
 import { I18nProvider, type Lang } from '@/lib/i18n'
 import { Providers } from './providers'
+import { SWRegister } from '@/app/components/sw-register'
 import './globals.css'
 
 const playfairDisplay = Playfair_Display({
@@ -190,6 +192,9 @@ export default async function RootLayout({
 
   return (
     <html lang={initialLang} suppressHydrationWarning className={`${playfairDisplay.variable} ${plusJakartaSans.variable}`}>
+      <Head>
+        <link rel="manifest" href="/manifest.webmanifest" />
+      </Head>
       <body className="min-h-screen bg-bg-dark font-body antialiased">
         <script
           type="application/ld+json"
@@ -202,6 +207,7 @@ export default async function RootLayout({
             <Providers>{children}</Providers>
           </I18nProvider>
         </ClerkProvider>
+        <SWRegister />
       </body>
     </html>
   )
