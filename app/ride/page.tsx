@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import Link from 'next/link'
 import { useAuth, SignInButton } from '@clerk/nextjs'
-import RideMap, { type RideMapPoint } from '@/app/components/ui/ride-map'
+import RideMap, { type RideMapPoint, type DriverMapPoint } from '@/app/components/ui/ride-map'
 import AddressAutocomplete, { type AddressSuggestion } from '@/app/components/ui/address-autocomplete'
 import { calculateRideQuote } from '@/lib/rides/fare'
 import { LOCAL_PLACES } from '@/lib/rides/places'
@@ -150,6 +150,7 @@ export default function RideAppPage() {
   const [history, setHistory] = useState<RideHistoryItem[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
+  const [availableDrivers, setAvailableDrivers] = useState<DriverMapPoint[]>([])
 
   // A ref keeps the long-lived watchPosition callback in sync with the UI flag.
   const setGpsFollow = useCallback((value: boolean) => {
@@ -182,27 +183,50 @@ export default function RideAppPage() {
         if (Number.isFinite(Number(d.taxRate))) setTaxRate(Number(d.taxRate))
       })
       .catch(() => {})
+    }, [])
 
-    try {
-      const urlParams = new URLSearchParams(window.location.search)
-      const qRide = urlParams.get('ride')
-      const qToken = urlParams.get('token')
-      if (qRide && qToken) {
-        setActiveRideId(Number(qRide))
-        setRideToken(qToken)
-        localStorage.setItem('lp_active_ride', JSON.stringify({ rideId: Number(qRide), rideToken: qToken }))
-        return
-      }
-      const saved = localStorage.getItem('lp_active_ride')
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        if (parsed?.rideId && parsed?.rideToken) {
-          setActiveRideId(Number(parsed.rideId))
-          setRideToken(String(parsed.rideToken))
+    // Fetch available drivers for the map (refresh every 30 seconds)
+    useEffect(() => {
+      const fetchDrivers = async () => {
+        try {
+          const res = await fetch('/api/drivers/available', { cache: 'no-store' })
+          if (res.ok) {
+            const data = await res.json()
+            if (data.success && Array.isArray(data.drivers)) {
+              setAvailableDrivers(data.drivers)
+            }
+          }
+        } catch {
+          // Non-critical: driver map is a nice-to-have
         }
       }
-    } catch { /* ignore */ }
-  }, [])
+      fetchDrivers()
+      const timer = setInterval(fetchDrivers, 30000)
+      return () => clearInterval(timer)
+    }, [])
+
+    // Restore saved ride from URL (?ride=&token=) or localStorage
+    useEffect(() => {
+      try {
+        const urlParams = new URLSearchParams(window.location.search)
+        const qRide = urlParams.get('ride')
+        const qToken = urlParams.get('token')
+        if (qRide && qToken) {
+          setActiveRideId(Number(qRide))
+          setRideToken(qToken)
+          localStorage.setItem('lp_active_ride', JSON.stringify({ rideId: Number(qRide), rideToken: qToken }))
+          return
+        }
+        const saved = localStorage.getItem('lp_active_ride')
+        if (saved) {
+          const parsed = JSON.parse(saved)
+          if (parsed?.rideId && parsed?.rideToken) {
+            setActiveRideId(Number(parsed.rideId))
+            setRideToken(String(parsed.rideToken))
+          }
+        }
+      } catch { /* ignore */ }
+    }, [])
 
   // Debounced road estimate. Stops with coordinates travel as real OSRM
   // waypoints in display order, so the reported distance already includes them.
@@ -524,6 +548,7 @@ export default function RideAppPage() {
           destination={destinationPoint}
           stops={stopsWithCoords}
           driver={driverPoint}
+          availableDrivers={availableDrivers}
           routeCoordinates={routeCoordinates}
         />
       </div>
