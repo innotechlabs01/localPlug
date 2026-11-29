@@ -409,7 +409,7 @@ export default function StepPayment({
               className="mt-1 h-4 w-4 rounded border-[var(--border)] bg-[var(--bg-card)] text-[var(--accent-gold)] focus:ring-[var(--accent-gold)] focus:ring-offset-0"
             />
             <span className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
-              {t.booking.steps.payment.acceptTermsAndConditions || 'I accept the Terms and Conditions'}{' '}
+              {'I accept the Terms and Conditions'}{' '}
               <button type="button" onClick={() => setModalPage('terms')} className="text-[var(--accent-gold)] underline hover:text-[var(--accent-gold-light)]">{paymentT.termsLink}</button>
             </span>
           </div>
@@ -417,7 +417,7 @@ export default function StepPayment({
 
         {!consents.termsAndConditions && (
           <p className="text-[12px] text-[var(--ui-danger)] mt-1 ml-7">
-            {t.booking.steps.payment.mustAcceptTerms || 'You must accept the Terms and Conditions to continue'}
+            {'You must accept the Terms and Conditions to continue'}
           </p>
         )}
       </div>

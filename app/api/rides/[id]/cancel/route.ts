@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { getDb } from '@/lib/db'
-import { refundPaidRide } from '@/lib/rides/refund'
+import { refundPaidRide, type RideRefundResult } from '@/lib/rides/refund'
 import { emitEvent } from '@/lib/events-outbox'
 import { sendBookingNotification } from '@/lib/notifications/booking'
 
@@ -78,10 +78,10 @@ export async function POST(
     const refundAmountCents = Math.round((packagePrice * refundPercentage) * 100)
 
     // 7. Procesar reembolso con Polar si hay pago
-    let refundResult = { ok: false, refundId: null }
-    if (ride.payment_status === 'paid' && ride.payment_status !== 'refunded') {
+    let refundResult: RideRefundResult = { ok: false, refundId: null as string | null }
+    if (ride.payment_status === 'paid') {
       try {
-        const refundRes = await refundPaidRide(db, { bookingReference: ride.booking_reference })
+        const refundRes = await refundPaidRide(db, { bookingReference: String(ride.booking_reference) })
         refundResult = refundRes
       } catch (err) {
         console.error('[Cancel Ride] Error al reembolsar:', err)
@@ -101,9 +101,9 @@ export async function POST(
               VALUES (?, 'schedule_change', ?, ?, ?, ?, ?, ?, datetime('now'))`,
         args: [
           rideIdNum,
-          ride.arrival_date,
+          String(ride.arrival_date),
           null, // new_arrival_date es null porque se cancela
-          ride.arrival_time,
+          String(ride.arrival_time),
           null, // new_arrival_time
           `Reserva cancelada por el usuario. Motivo: ${cancellationReason}. Reembolso: ${refundPercentage * 100}%`,
           userId,
@@ -129,7 +129,7 @@ export async function POST(
         refund_amount_cents: refundAmountCents,
         refund_percentage: refundPercentage * 100,
         reason: cancellationReason,
-      }, { correlationId: ride.booking_reference })
+      }, { correlationId: String(ride.booking_reference) })
     } catch (err) {
       console.error('[Cancel Ride] Error al emitir evento:', err)
     }
