@@ -7,11 +7,14 @@ export const runtime = 'nodejs'
 
 const ALLOWED_PORTALS = new Set(['admin', 'driver', 'hotel'])
 
-// El portal de destino se determina por el rol del usuario en la base de datos.
-// El parámetro portal es solo un fallback para usuarios no autenticados.
+/**
+ * El portal de destino se determina por el rol del usuario en la base de datos.
+ * El parámetro portal es solo un fallback para usuarios no autenticados.
+ */
 export async function GET(req: Request) {
   const { userId } = await auth()
-  const requestedPortal = req.nextUrl.searchParams.get('portal')
+  const searchParams = new URL(req.url).searchParams
+  const requestedPortal = searchParams.get('portal')
   const portal = requestedPortal && ALLOWED_PORTALS.has(requestedPortal) ? requestedPortal : null
 
   if (!userId) {
@@ -32,13 +35,13 @@ export async function GET(req: Request) {
       args: [userId],
     })
 
-    if (rideRes.rows.length === 0) {
+    if (userRes.rows.length === 0) {
       // Usuario no encontrado en BD, redirigir a sign-in
       return NextResponse.redirect(new URL('/sign-in/admin?auth=user_not_found', req.url))
     }
 
-    const user = rideRes.rows[0] as any
-    const roleName = (row.role_name as string) || 'viewer'
+    const user = userRes.rows[0] as any
+    const roleName = (user.role_name as string) || 'viewer'
 
     // Determinar el destino según el rol
     const portalMap: Record<string, string> = {

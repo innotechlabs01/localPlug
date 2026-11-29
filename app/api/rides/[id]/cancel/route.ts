@@ -61,16 +61,20 @@ export async function POST(
       return NextResponse.json({ error: 'No se puede cancelar un viaje que ya ocurrió' }, { status: 400 })
     }
 
-    // 5. Calcular porcentaje de reembolso
-    let refundPercentage = REFUND_PERCENTAGE_BEFORE_24H // 100% por defecto
+    // 5. Calcular porcentaje de reembolso según tiempo
+    let refundPercentage = REFUND_PERCENTAGE_BEFORE_24H // 100% por defecto (más de 24h)
     let cancellationReason = 'cancelado_por_usuario'
 
-    if (hoursUntilArrival <= 24) {
-      refundPercentage = REFUND_PERCENTAGE_WITHIN_24H // 50% si cancela dentro de 24h
-    } else if (hoursUntilArrival <= 1) {
-      // Si es menos de 1 hora, no hay reembolso
+    if (hoursUntilArrival <= 2) {
+      // Menos de 2 horas: 0% reembolso
       refundPercentage = 0
       cancellationReason = 'cancelado_tarde'
+    } else if (hoursUntilArrival <= 24) {
+      // Entre 2 y 24 horas: 50% reembolso
+      refundPercentage = REFUND_PERCENTAGE_WITHIN_24H
+    } else {
+      // Más de 24 horas: 100% reembolso
+      refundPercentage = REFUND_PERCENTAGE_BEFORE_24H
     }
 
     // 6. Calcular monto a reembolsar
@@ -94,7 +98,7 @@ export async function POST(
       args: [rideIdNum],
     })
 
-    // 9. Registrar la cancelación en la tabla de novedades/incidentes
+    // 9. Registrar la cancelación en la tabla service_incidents
     try {
       await db.execute({
         sql: `INSERT INTO service_incidents (order_id, type, original_arrival_date, new_arrival_date, original_arrival_time, new_arrival_time, description, reported_by, created_at)
@@ -102,19 +106,39 @@ export async function POST(
         args: [
           rideIdNum,
           String(ride.arrival_date),
-          null, // new_arrival_date es null porque se cancela
+          null,
           String(ride.arrival_time),
-          null, // new_arrival_time
+          null,
           `Reserva cancelada por el usuario. Motivo: ${cancellationReason}. Reembolso: ${refundPercentage * 100}%`,
           userId,
         ],
       })
     } catch (err) {
       console.error('[Cancel Ride] Error al registrar novedad:', err)
-      // No fallar si no se puede registrar la novedad
     }
 
-    // 10. Emitir evento para notificar al sistema (admin, conductor, etc.)
+    // 10. Registrar la cancelación en la tabla de cancelaciones para historial
+    try {
+      await db.execute({
+        sql: `INSERT INTO ride_cancellations (order_id, driver_id, type, original_arrival_date, new_arrival_date, original_arrival_time, new_arrival_time, description, reported_by, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+        args: [
+          rideIdNum,
+          String(ride.assigned_to || null),
+          'cancelada_por_cliente',
+          String(ride.arrival_date),
+          null,
+          String(ride.arrival_time),
+          null,
+          `Reserva cancelada por el cliente. Motivo: ${cancellationReason}. Reembolso: ${refundPercentage * 100}%`,
+          userId,
+        ],
+      })
+    } catch (err) {
+      console.error('[Cancel Ride] Error al registrar cancelación:', err)
+    }
+
+    // 11. Emitir evento para notificar al sistema (admin, conductor, etc.)
     try {
       await emitEvent('ride.cancelled', {
         booking_reference: ride.booking_reference,
@@ -136,7 +160,7 @@ export async function POST(
 
     return NextResponse.json({
       success: true,
-      message: 'Viaje cancelado y reembolso procesado',
+      message: 'Reserva cancelada y reembolso procesado',
       bookingReference: ride.booking_reference,
       refundId: refundResult.refundId,
       refundOk: refundResult.ok,
