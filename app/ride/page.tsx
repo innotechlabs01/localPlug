@@ -348,15 +348,6 @@ export default function RideAppPage() {
       return
     }
 
-    const state = await checkGpsPermission()
-    if (state === 'denied') {
-      // The browser won't re-prompt after a denial; guide the user to the
-      // site settings instead of calling getCurrentPosition (which fails).
-      setGpsDialogOpen(true)
-      setGpsState('denied')
-      return
-    }
-
     setGpsState('prompt')
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -367,6 +358,9 @@ export default function RideAppPage() {
       },
       (err) => {
         setGpsState(err.code === err.PERMISSION_DENIED ? 'denied' : 'unavailable')
+        if (err.code === err.PERMISSION_DENIED) {
+          setGpsDialogOpen(true)
+        }
       },
       { enableHighAccuracy: true, timeout: 10000 },
     )
@@ -824,57 +818,72 @@ export default function RideAppPage() {
                     Permitir ubicación del dispositivo
                   </button>
                 )}
-                {stops.map((stop, idx) => (
-                  <div key={stop.id} className="flex items-center gap-1.5">
-                    <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[11px] font-extrabold text-zinc-950">{idx + 1}</span>
-                    <AddressAutocomplete
-                      aria-label={`Parada ${idx + 1}`}
-                      className="flex-1"
-                      value={stop.label}
-                      onChange={value => setStops(previous => previous.map((item, i) =>
-                        i === idx ? { ...item, label: value, lat: undefined, lng: undefined } : item))}
-                      onSelect={suggestion => {
-                        if (!suggestion) return
-                        setStops(previous => previous.map((item, i) => i === idx ? {
-                          id: item.id,
-                          label: suggestion.label,
-                          lat: suggestion.lat ?? undefined,
-                          lng: suggestion.lng ?? undefined,
-                        } : item))
-                      }}
-                      placeholder={`Parada ${idx + 1} (Ej: Centro Comercial Santa Fe)`}
-                      inputClassName="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500"
-                    />
-                    <div className="flex shrink-0 flex-col gap-0.5">
+                <div className="space-y-2">
+                  <p className="text-[10px] text-zinc-400 mt-2 mb-1">
+                    Arrastra las paradas para ordenar el recorrido:
+                  </p>
+                  {stops.map((stop, idx) => (
+                    <div key={stop.id} className="flex items-center gap-1.5 relative group">
+                      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-[11px] font-extrabold text-zinc-950">
+                        {idx + 1}
+                      </div>
+                      <div className="flex-1 flex items-center gap-2">
+                        <span className="text-[10px] text-zinc-500 mr-2 cursor-grab group-hover:cursor-grabbing">⋮⋮</span>
+                        <AddressAutocomplete
+                          aria-label={`Parada ${idx + 1}`}
+                          className="flex-1"
+                          value={stop.label}
+                          onChange={value => setStops(previous => previous.map((item, i) =>
+                            i === idx ? { ...item, label: value, lat: undefined, lng: undefined } : item))}
+                          onSelect={suggestion => {
+                            if (!suggestion) return
+                            setStops(previous => previous.map((item, i) => i === idx ? {
+                              id: item.id,
+                              label: suggestion.label,
+                              lat: suggestion.lat ?? undefined,
+                              lng: suggestion.lng ?? undefined,
+                            } : item))
+                          }}
+                          placeholder={`Parada ${idx + 1} (Ej: Centro Comercial Santa Fe)`}
+                          inputClassName="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <div className="flex shrink-0 flex-col gap-0.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveStop(idx, -1)}
+                          aria-label={`Subir parada ${idx + 1}`}
+                          className="rounded bg-white/5 px-2 py-1 text-[11px] text-zinc-400 disabled:opacity-30 hover:text-emerald-400 hover:bg-white/10 transition-all"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === stops.length - 1}
+                          onClick={() => moveStop(idx, 1)}
+                          aria-label={`Bajar parada ${idx + 1}`}
+                          className="rounded bg-white/5 px-2 py-1 text-[11px] text-zinc-400 disabled:opacity-30 hover:text-emerald-400 hover:bg-white/10 transition-all"
+                        >
+                          ↓
+                        </button>
+                      </div>
                       <button
                         type="button"
-                        disabled={idx === 0}
-                        onClick={() => moveStop(idx, -1)}
-                        aria-label={`Subir parada ${idx + 1}`}
-                        className="rounded bg-white/5 px-2 text-[11px] text-zinc-300 disabled:opacity-25 hover:not-disabled:text-white"
+                        onClick={() => setStops(previous => previous.filter((_, i) => i !== idx))}
+                        aria-label={`Quitar parada ${idx + 1}`}
+                        className="shrink-0 rounded-xl bg-zinc-900 px-2.5 py-2 text-xs text-zinc-400 hover:text-red-400 hover:bg-red-500/10 transition-all"
                       >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === stops.length - 1}
-                        onClick={() => moveStop(idx, 1)}
-                        aria-label={`Bajar parada ${idx + 1}`}
-                        className="rounded bg-white/5 px-2 text-[11px] text-zinc-300 disabled:opacity-25 hover:not-disabled:text-white"
-                      >
-                        ↓
+                        ✕
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setStops(previous => previous.filter((_, i) => i !== idx))}
-                      aria-label={`Quitar parada ${idx + 1}`}
-                      className="shrink-0 rounded-xl bg-zinc-900 px-2.5 py-2 text-xs text-zinc-400 hover:text-red-400"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
+                  ))}
+                  {stops.some(stop => stop.label.trim() && (stop.lat == null || stop.lng == null)) && (
+                    <p className="pl-8 text-[10px] text-amber-300">
+                      Elige una sugerencia en cada parada para incluirla en la ruta.
+                    </p>
+                  )}
+                </div>
                 {stops.some(stop => stop.label.trim() && (stop.lat == null || stop.lng == null)) && (
                   <p className="pl-8 text-[10px] text-amber-300">
                     Elige una sugerencia en cada parada para incluirla en la ruta.
@@ -1097,11 +1106,11 @@ export default function RideAppPage() {
       {gpsDialogOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
           <div
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm"
             onClick={() => setGpsDialogOpen(false)}
             aria-hidden="true"
           />
-          <div className="bg-zinc-950 border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-md mx-4">
+          <div className="relative z-50 bg-zinc-950 border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-md mx-4">
             <div className="flex items-start gap-3 mb-4">
               <div className="w-10 h-10 rounded-full bg-amber-500/10 flex items-center justify-center text-amber-400">
                 🔒
