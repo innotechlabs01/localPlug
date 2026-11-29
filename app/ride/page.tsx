@@ -20,8 +20,8 @@ interface PricingRule {
 }
 
 interface MapPoint {
-  lat: number
-  lng: number
+  lat: number | null
+  lng: number | null
   label: string
 }
 
@@ -838,8 +838,8 @@ export default function RideAppPage() {
                         setStops(previous => previous.map((item, i) => i === idx ? {
                           id: item.id,
                           label: suggestion.label,
-                          lat: suggestion.lat,
-                          lng: suggestion.lng,
+                          lat: suggestion.lat ?? undefined,
+                          lng: suggestion.lng ?? undefined,
                         } : item))
                       }}
                       placeholder={`Parada ${idx + 1} (Ej: Centro Comercial Santa Fe)`}
@@ -891,8 +891,8 @@ export default function RideAppPage() {
                       setDestinationPlace(suggestion)
                       if (suggestion) {
                         setResolvedDestination({
-                          lat: suggestion.lat,
-                          lng: suggestion.lng,
+                          lat: suggestion.lat ?? null,
+                          lng: suggestion.lng ?? null,
                           label: suggestion.label,
                         })
                       } else {

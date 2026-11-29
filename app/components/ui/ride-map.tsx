@@ -4,8 +4,8 @@ import { useEffect, useRef } from 'react'
 import 'leaflet/dist/leaflet.css'
 
 export interface RideMapPoint {
-  lat: number
-  lng: number
+  lat: number | null
+  lng: number | null
   label: string
 }
 
@@ -107,9 +107,11 @@ export default function RideMap({
     if (isValidPoint(pickup)) points.push({ point: pickup, kind: 'pickup' })
     if (isValidPoint(destination)) points.push({ point: destination, kind: 'destination' })
     if (isValidPoint(driver)) points.push({ point: driver, kind: 'driver' })
-    ;(stops ?? []).filter(isValidPoint).forEach((stop, idx) => {
-      points.push({ point: stop, kind: 'stop', idx: idx + 1 })
-    })
+    ;(stops ?? [])
+      .filter(isValidPoint)
+      .forEach((stop, idx) => {
+        points.push({ point: stop, kind: 'stop', idx: idx + 1 })
+      })
 
     if (routeCoordinates.length >= 2) {
       const validRoute = routeCoordinates
@@ -126,6 +128,7 @@ export default function RideMap({
 
     const bounds: Array<[number, number]> = []
     for (const { point, kind, idx } of points) {
+      if (point.lat == null || point.lng == null) continue
       const letter = kind === 'stop' && idx != null ? String(idx) : markerLetters[kind]
       const icon = L.divIcon({
         className: 'ride-map-pin',
