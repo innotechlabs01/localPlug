@@ -339,6 +339,8 @@ export default function RideAppPage() {
     return () => { cancelled = true }
   }, [coords.lat, coords.lng])
 
+  const [gpsDialogOpen, setGpsDialogOpen] = useState(false)
+
   const requestGps = async () => {
     setGpsFollow(true)
     if (!('geolocation' in navigator)) {
@@ -350,9 +352,7 @@ export default function RideAppPage() {
     if (state === 'denied') {
       // The browser won't re-prompt after a denial; guide the user to the
       // site settings instead of calling getCurrentPosition (which fails).
-      alert(
-        'Para activar la ubicación, haz clic en el ícono de candado 🔒 en la barra de direcciones de tu navegador, busca "Ubicación" y cámbialo a "Permitir". Luego vuelve y presiona Activar GPS.',
-      )
+      setGpsDialogOpen(true)
       setGpsState('denied')
       return
     }
@@ -1092,6 +1092,72 @@ export default function RideAppPage() {
           )}
         </div>
       </div>
+
+      {/* GPS permission dialog — shown when the browser blocked location access */}
+      {gpsDialogOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => setGpsDialogOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="bg-zinc-950 border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-md mx-4">
+            <div className="flex items-start gap-3 mb-4">
+              <div className="w-10 h-10 rounded-full bg-amber-500/10 flex items-center justify-center text-amber-400">
+                🔒
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-white">Ubicación bloqueada</h3>
+                <p className="text-xs text-zinc-400 mt-1">
+                  El navegador no permite acceder a tu ubicación.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3 mb-6">
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Para activar la ubicación en <strong>Chrome</strong>:
+              </p>
+              <ol className="text-xs text-zinc-400 space-y-2 pl-4 list-decimal">
+                <li>
+                  Haz clic en el <strong>ícono de candado 🔒</strong> a la
+                  izquierda de la barra de direcciones.
+                </li>
+                <li>
+                  Selecciona <strong>Configuración del sitio</strong>.
+                </li>
+                <li>
+                  Busca <strong>Ubicación</strong> y cámbialo a
+                  <strong>Permitir</strong>.
+                </li>
+                <li>
+                  Vuelve a esta página y presiona <strong>Activar GPS</strong>.
+                </li>
+              </ol>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setGpsDialogOpen(false)}
+                className="flex-1 py-2.5 rounded-xl border border-white/10 text-xs text-zinc-400 hover:bg-white/5"
+              >
+                Cerrar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGpsDialogOpen(false)
+                  void requestGps()
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-bold hover:bg-emerald-400"
+              >
+                Intentar de nuevo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
