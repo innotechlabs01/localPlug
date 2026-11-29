@@ -92,12 +92,23 @@ export default function HotelPage() {
   const handleOrderAction = async (orderId: number, action: string) => {
     setActionLoading(orderId)
     try {
-      await fetch(`/api/hotel/orders/${orderId}/action`, {
+      const res = await fetch(`/api/hotel/orders/${orderId}/action`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }),
       })
-      const res = await fetch('/api/hotel/orders')
-      const data = await res.json()
-      setOrders(data.orders || [])
+      if (res.ok) {
+        // Actualización optimista local para evitar GET duplicado
+        const statusMap: Record<string, string> = {
+          accept: 'accepted', 'check-in': 'checked_in', 'check-out': 'completed', cancel: 'cancelled',
+        }
+        setOrders(prev => prev.map(o =>
+          o.id === orderId ? { ...o, status: statusMap[action] || o.status } : o
+        ))
+      } else {
+        const data = await res.json().catch(() => ({}))
+        setError(data.error || 'No se pudo procesar la acción')
+      }
+    } catch {
+      setError('Error de red al procesar la acción')
     } finally { setActionLoading(null) }
   }
 

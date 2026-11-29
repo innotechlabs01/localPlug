@@ -143,7 +143,7 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     loadData()
-    intervalRef.current = setInterval(loadData, 30000)
+    intervalRef.current = setInterval(loadData, 60000)
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current)
     }
