@@ -303,9 +303,7 @@ export default function DriverPage() {
           border: '2px solid var(--border)',
           borderTopColor: 'var(--accent-gold)',
           borderRadius: '50%',
-          animation: 'spin 1s linear infinite',
         }} />
-        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
       </div>
     )
   }
@@ -580,12 +578,13 @@ export default function DriverPage() {
       {/* ── MAPA A PANTALLA COMPLETA ── */}
       <div style={{
         position: 'absolute', inset: 0,
+        width: '100%', height: '100%',
         background: 'var(--bg-secondary)', zIndex: 0,
       }}>
         <iframe
           title="Driver Map"
           src={`https://www.openstreetmap.org/export/embed.html?bbox=${(coords.lng - 0.03).toFixed(5)},${(coords.lat - 0.03).toFixed(5)},${(coords.lng + 0.03).toFixed(5)},${(coords.lat + 0.03).toFixed(5)}&layer=mapnik&marker=${coords.lat.toFixed(5)},${coords.lng.toFixed(5)}`}
-          style={{ width: '100%', height: '100%', border: 0 }}
+          style={{ width: '100%', height: '100%', border: 0, display: 'block' }}
           loading="lazy"
         />
       </div>
