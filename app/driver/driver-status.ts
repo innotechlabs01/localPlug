@@ -8,6 +8,14 @@
  * invisible in the page where it is actually managed.
  */
 
+/**
+ * Statuses that mean "the driver is on shift". Anything else (notably
+ * `inactive`) means the driver must not receive requests, assignments or
+ * broadcast their GPS position.
+ * Mirrors the filter used by `/api/drivers/available` and the admin dispatch.
+ */
+export const ONLINE_DRIVER_STATUSES = ['available', 'active', 'on_route', 'busy']
+
 export const PENDING_ASSIGNMENT_STATUSES = ['pending', 'pending_acceptance', 'offered']
 export const ACTIVE_ASSIGNMENT_STATUSES = ['accepted', 'confirmed', 'confirmed_to_client', 'en_route', 'in_progress']
 export const HISTORY_ASSIGNMENT_STATUSES = ['completed', 'cancelled', 'declined', 'expired']

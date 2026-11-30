@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { getDb } from '@/lib/db'
+import { ONLINE_DRIVER_STATUSES } from '@/app/driver/driver-status'
 
 async function ensureDriverLocationsTable() {
   const db = getDb()
@@ -65,6 +66,23 @@ export async function POST(request: Request) {
 
     await ensureDriverLocationsTable()
     const db = getDb()
+
+    // A driver who is not on shift must not keep broadcasting their
+    // position: a request that raced the STOP would otherwise leave a ghost
+    // driver on the admin map.
+    const statusRes = await db.execute({
+      sql: 'SELECT status FROM drivers WHERE id = ? LIMIT 1',
+      args: [driverId],
+    })
+    const driverStatus = String(statusRes.rows[0]?.status || '')
+    if (!ONLINE_DRIVER_STATUSES.includes(driverStatus)) {
+      await db.execute({
+        sql: `UPDATE driver_locations SET gps_consent = 0, updated_at = datetime('now') WHERE driver_id = ?`,
+        args: [driverId],
+      })
+      return NextResponse.json({ error: 'Driver is not on shift' }, { status: 409 })
+    }
+
     await db.execute({
       sql: `INSERT INTO driver_locations (driver_id, lat, lng, heading, speed, accuracy, order_id, gps_consent, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))

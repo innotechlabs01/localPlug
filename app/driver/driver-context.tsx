@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { ONLINE_DRIVER_STATUSES } from './driver-status'
 
 export interface DriverProfile {
   id: number
@@ -37,7 +38,7 @@ export interface DriverProfile {
  * `inactive`) means the driver must not receive requests or assignments.
  * Mirrors the filter used by `/api/drivers/available` and the admin dispatch.
  */
-export const ONLINE_DRIVER_STATUSES = ['available', 'active', 'on_route', 'busy']
+export { ONLINE_DRIVER_STATUSES } from './driver-status'
 
 interface DriverContextValue {
   driver: DriverProfile | null
