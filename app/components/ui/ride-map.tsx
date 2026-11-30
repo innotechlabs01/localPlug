@@ -4,6 +4,13 @@ import { useEffect, useRef } from 'react'
 import 'leaflet/dist/leaflet.css'
 
 export interface RideMapPoint {
+  lat: number | null
+  lng: number | null
+  label: string
+}
+
+export interface DriverMapPoint {
+  id: string
   lat: number
   lng: number
   label: string
@@ -12,7 +19,9 @@ export interface RideMapPoint {
 interface RideMapProps {
   pickup: RideMapPoint | null
   destination: RideMapPoint | null
+  stops?: RideMapPoint[]
   driver?: RideMapPoint | null
+  availableDrivers?: DriverMapPoint[]
   routeCoordinates?: Array<[number, number]>
   className?: string
 }
@@ -31,7 +40,9 @@ function isValidPoint(point: RideMapPoint | null | undefined): point is RideMapP
 export default function RideMap({
   pickup,
   destination,
+  stops = [],
   driver,
+  availableDrivers = [],
   routeCoordinates = [],
   className = '',
 }: RideMapProps) {
@@ -93,16 +104,27 @@ export default function RideMap({
     group.clearLayers()
 
     const markerColors = {
-      pickup: '#34d399',
-      destination: '#f59e0b',
-      driver: '#60a5fa',
+      pickup: '#34d399',      // verde - origen
+      destination: '#f59e0b', // ámbar - destino
+      driver: '#60a5fa',      // azul - conductor asignado
+      availableDriver: '#22c55e', // verde brillante - conductor disponible
+      stop: '#a855f7',        // púrpura - parada intermedia
     }
-    const markerLetters = { pickup: 'A', destination: 'B', driver: 'D' }
+    const markerLetters = { pickup: 'A', destination: 'B', driver: 'D', availableDriver: '🚕', stop: '•' }
 
-    const points: Array<{ point: RideMapPoint; kind: keyof typeof markerColors }> = []
+    type MapPointWithIdx = { point: RideMapPoint | DriverMapPoint; kind: keyof typeof markerColors; idx?: number }
+    const points: MapPointWithIdx[] = []
     if (isValidPoint(pickup)) points.push({ point: pickup, kind: 'pickup' })
     if (isValidPoint(destination)) points.push({ point: destination, kind: 'destination' })
     if (isValidPoint(driver)) points.push({ point: driver, kind: 'driver' })
+    ;(availableDrivers ?? []).filter(d => d.lat != null && d.lng != null).forEach(d => {
+      points.push({ point: { lat: d.lat, lng: d.lng, label: d.label }, kind: 'availableDriver' })
+    })
+    ;(stops ?? [])
+      .filter(isValidPoint)
+      .forEach((stop, idx) => {
+        points.push({ point: stop, kind: 'stop', idx: idx + 1 })
+      })
 
     if (routeCoordinates.length >= 2) {
       const validRoute = routeCoordinates
@@ -118,10 +140,12 @@ export default function RideMap({
     }
 
     const bounds: Array<[number, number]> = []
-    for (const { point, kind } of points) {
+    for (const { point, kind, idx } of points) {
+      if (point.lat == null || point.lng == null) continue
+      const letter = kind === 'stop' && idx != null ? String(idx) : markerLetters[kind]
       const icon = L.divIcon({
         className: 'ride-map-pin',
-        html: `<div style="width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:${markerColors[kind]};color:#0b0d14;border:3px solid #fff;font-weight:800;font-size:13px;box-shadow:0 2px 8px rgba(0,0,0,.45)">${markerLetters[kind]}</div>`,
+        html: `<div style="width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:${markerColors[kind]};color:#0b0d14;border:3px solid #fff;font-weight:800;font-size:13px;box-shadow:0 2px 8px rgba(0,0,0,.45)">${letter}</div>`,
         iconSize: [28, 28],
         iconAnchor: [14, 28],
       })
@@ -149,7 +173,7 @@ export default function RideMap({
       fit()
     }, 50)
     return () => window.clearTimeout(timer)
-  }, [pickup?.lat, pickup?.lng, destination?.lat, destination?.lng, driver?.lat, driver?.lng, routeCoordinates])
+  }, [pickup?.lat, pickup?.lng, destination?.lat, destination?.lng, driver?.lat, driver?.lng, JSON.stringify(availableDrivers), routeCoordinates])
 
   useEffect(() => {
     const targets = [

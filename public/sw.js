@@ -1,10 +1,25 @@
-/* LocalPlug Driver — Service Worker v2
- * - /api/* and cross-origin requests: NetworkOnly (never cache authenticated/private API data)
- * - Navigations: NetworkFirst with 3.5s timeout, falling back to /driver/offline
- * - Same-origin immutable static assets (/_next/static/*, /images/*): CacheFirst (only resp.ok)
+/* LocalPlug — Service Worker v3
+ * Cubre: landing (/), booking (/booking*), mis-reservas, y conductor (/driver/*)
+ * Estrategia:
+ * - /api/* : NetworkOnly (nunca cachear APIs)
+ *   /api/drivers/available : NetworkFirst con caché (datos de conductores cambian poco)
+ * - Navegaciones (/booking/*, /mis-reservas, /driver/*): NetworkFirst con fallback offline
+ * - Estáticos (/ _next/static/*, /images/*): CacheFirst (inmutables)
  */
-const CACHE = 'localplug-driver-v2'
-const PRECACHE = ['/driver/offline', '/manifest.webmanifest', '/images/icon/icon.png']
+
+const CACHE = 'localplug-v3'
+const PRECACHE = [
+  '/',
+  '/booking',
+  '/mis-reservas',
+  '/driver',
+  '/driver/offline',
+  '/manifest.webmanifest',
+  '/images/icon/icon.png',
+]
+
+// Rutas que son SPA (no necesitan SSR cada vez, se pueden cachear como navegar)
+const SPA_ROUTES = ['/booking', '/mis-reservas', '/driver']
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -37,12 +52,29 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url)
 
-  // Never intercept cross-origin requests (Clerk, analytics, etc.) or API routes
+  // Never intercept cross-origin requests (Clerk, analytics, Polar, etc.) or API routes
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
+    // Excepción: /api/drivers/available se puede cachear un poco
+    if (url.pathname === '/api/drivers/available') {
+      event.respondWith(
+        caches.open(CACHE).then((cache) => {
+          return fetch(request)
+            .then((resp) => {
+              if (resp && resp.ok && resp.type === 'basic') {
+                const copy = resp.clone()
+                cache.put(request, copy).catch(() => {})
+              }
+              return resp
+            })
+            .catch(() => caches.match(request))
+        }),
+      )
+      return
+    }
     return
   }
 
-  // Page navigations: NetworkFirst with timeout -> offline fallback
+  // 1) Navegaciones (HTML): NetworkFirst con timeout -> fallback offline
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
@@ -54,7 +86,7 @@ self.addEventListener('fetch', (event) => {
           return resp
         } catch {
           clearTimeout(timer)
-          const offline = await caches.match('/driver/offline')
+          const offline = await caches.match('/') // fallback a landing
           return offline || new Response('Sin conexión', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
         }
       })(),
@@ -62,24 +94,31 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // Only cache same-origin static assets (immutable Next chunks, images, fonts)
+  // 2) Estáticos inmutables: CacheFirst
   const isStaticAsset =
     url.pathname.startsWith('/_next/static/') ||
     url.pathname.startsWith('/images/') ||
-    url.pathname === '/manifest.webmanifest'
+    url.pathname === '/manifest.webmanifest' ||
+    url.pathname === '/favicon.ico'
 
-  if (!isStaticAsset) return
+  if (isStaticAsset) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached
+        return fetch(request).then((resp) => {
+          if (resp && resp.ok && resp.type === 'basic') {
+            const copy = resp.clone()
+            caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {})
+          }
+          return resp
+        })
+      }),
+    )
+    return
+  }
 
+  // 3) Resto (JSON, otros): Network first, cache optional
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached
-      return fetch(request).then((resp) => {
-        if (resp && resp.ok && resp.type === 'basic') {
-          const copy = resp.clone()
-          caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {})
-        }
-        return resp
-      })
-    }),
+    fetch(request).catch(() => caches.match(request)),
   )
 })
