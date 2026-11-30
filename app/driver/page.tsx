@@ -297,13 +297,8 @@ export default function DriverPage() {
 
   if (loading) {
     return (
-      <div style={{ height: '100vh', background: 'var(--bg)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-        <div style={{
-          width: 32, height: 32,
-          border: '2px solid var(--border)',
-          borderTopColor: 'var(--accent-gold)',
-          borderRadius: '50%',
-        }} />
+      <div className="h-screen w-full flex flex-col items-center justify-center bg-[var(--bg)]">
+        <div className="w-8 h-8 rounded-full border-2 border-[var(--border)] border-t-[var(--accent-gold)] animate-spin" />
       </div>
     )
   }

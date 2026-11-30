@@ -66,20 +66,6 @@
       "purpose": "maskable"
     }
   ],
-  "screenshots": [
-    {
-      "src": "/images/screenshots/landing-1280x720.png",
-      "sizes": "1280x720",
-      "type": "image/png",
-      "label": "Landing page - Medellín Premium"
-    },
-    {
-      "src": "/images/screenshots/booking-1280x720.png",
-      "sizes": "1280x720",
-      "type": "image/png",
-      "label": "Formulario de reserva"
-    }
-  ],
   "shortcuts": [
     {
       "name": "Nueva reserva",
