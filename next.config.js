@@ -76,6 +76,14 @@ const nextConfig = {
           { key: 'Content-Security-Policy', value: cspHeader },
         ],
       },
+      // The driver portal needs GPS to show its live position on the map.
+      // It is the only surface allowed to read the geolocation permission.
+      {
+        source: '/driver/:path*',
+        headers: [
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(self)' },
+        ],
+      },
     ]
   },
   images: {

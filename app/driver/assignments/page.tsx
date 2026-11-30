@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useEventStream } from '@/lib/use-event-stream'
 import { useToast } from '@/lib/admin/toast-context'
+import { useDriverContext } from '../driver-context'
 
 interface Assignment {
   id: number
@@ -52,6 +53,7 @@ type Tab = 'pending' | 'active' | 'history'
 
 export default function DriverAssignmentsPage() {
   const { showToast } = useToast()
+  const { isOnline } = useDriverContext()
   const [assignments, setAssignments] = useState<Assignment[]>([])
   const [loading, setLoading] = useState(true)
   const [activeTab, setActiveTab] = useState<Tab>('pending')
@@ -61,7 +63,6 @@ export default function DriverAssignmentsPage() {
   const [proofFile, setProofFile] = useState<File | null>(null)
   const [proofUrl, setProofUrl] = useState<string | null>(null)
   const [uploadingProof, setUploadingProof] = useState(false)
-  const [isOnline, setIsOnline] = useState(false)
 
   const fetchAssignments = useCallback(async () => {
     try {

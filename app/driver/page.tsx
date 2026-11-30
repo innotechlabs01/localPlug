@@ -1,29 +1,10 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useEventStream } from '@/lib/use-event-stream'
-
-interface DriverProfile {
-  id: number
-  name: string
-  phone: string | null
-  email: string | null
-  vehicle: string
-  plate: string
-  category: string
-  status: string
-  rating: number
-  languages: string | null
-  experience_level: string | null
-  photo_url: string | null
-  commission_rate: number | null
-  profile_complete: number
-  license_number: string | null
-  license_expiry: string | null
-  bank_account: string | null
-  city: string | null
-  vip_compatible: number
-}
+import { useToast } from '@/lib/admin/toast-context'
+import DriverMap from '@/app/components/ui/driver-map'
+import { useDriverContext, useDriverShell } from './driver-context'
 
 interface DriverStats {
   total: number
@@ -78,23 +59,36 @@ const STATUS_STYLES: Record<string, { label: string; bg: string; fg: string; bor
   declined: { label: 'Rechazado', bg: 'rgba(239, 68, 80, 0.15)', fg: '#ef4444', border: 'rgba(239, 68, 80, 0.25)' },
 }
 
+const ACTIVE_STATUSES = ['accepted', 'confirmed', 'confirmed_to_client', 'en_route', 'in_progress']
+const HISTORY_STATUSES = ['declined', 'completed', 'cancelled', 'expired']
+
+function isOfferCancelled(a: Assignment): boolean {
+  return ['cancelled', 'completed'].includes(a.order_status || '') ||
+    ['cancelled', 'completed'].includes(a.order_dispatch_status || '')
+}
+
+function isPendingOffer(a: Assignment): boolean {
+  return ['pending_acceptance', 'offered'].includes(a.status) && !isOfferCancelled(a)
+}
+
 export default function DriverPage() {
-  const [driver, setDriver] = useState<DriverProfile | null>(null)
+  const { driver, loading, error, isOnline, refresh, setStatus } = useDriverContext()
+  const { openSidebar } = useDriverShell()
+  const { showToast } = useToast()
+
   const [stats, setStats] = useState<DriverStats | null>(null)
   const [assignments, setAssignments] = useState<Assignment[]>([])
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [activeTab, setActiveTab] = useState<Tab>('pending')
   const [actionLoading, setActionLoading] = useState<number | null>(null)
   const [editMode, setEditMode] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [isOnline, setIsOnline] = useState(false)
   const [togglingOnline, setTogglingOnline] = useState(false)
-  const [coords, setCoords] = useState<{ lat: number; lng: number }>({ lat: 6.2088, lng: -75.567 })
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null)
   const [gpsStatus, setGpsStatus] = useState<string>('')
   const [panicConfirm, setPanicConfirm] = useState(false)
   const [panicSent, setPanicSent] = useState(false)
   const [confirmingOnline, setConfirmingOnline] = useState(false)
+  const [destination, setDestination] = useState<{ lat: number; lng: number; label?: string } | null>(null)
 
   const [form, setForm] = useState({
     name: '', phone: '', email: '', vehicle: '', plate: '', category: 'standard',
@@ -104,34 +98,19 @@ export default function DriverPage() {
     emergency_contact: '', emergency_phone: '',
   })
 
+  // Keep the editable copy of the profile in sync with the shared context.
   useEffect(() => {
-    fetch('/api/driver/ensure')
-      .then(r => r.json())
-      .then(data => {
-        if (data.error) {
-          setError(data.error)
-          return
-        }
-        const d = data.driver
-        setDriver(d)
-        setIsOnline(d.status === 'available' || d.status === 'on_route')
-        setForm({
-          name: d.name || '', phone: d.phone || '', email: d.email || '',
-          vehicle: d.vehicle || '', plate: d.plate || '', category: d.category || 'standard',
-          city: d.city || '', languages: d.languages || 'Spanish',
-          experience_level: d.experience_level || 'Standard',
-          license_number: d.license_number || '', license_expiry: d.license_expiry || '',
-          bank_account: d.bank_account || '', vip_compatible: !!d.vip_compatible,
-          photo_url: d.photo_url || '', emergency_contact: '', emergency_phone: '',
-        })
-        if (d.profile_complete) {
-          fetchMetrics()
-          fetchAssignments()
-        }
-      })
-      .catch(() => setError('Failed to load profile'))
-      .finally(() => setLoading(false))
-  }, [])
+    if (!driver) return
+    setForm({
+      name: driver.name || '', phone: driver.phone || '', email: driver.email || '',
+      vehicle: driver.vehicle || '', plate: driver.plate || '', category: driver.category || 'standard',
+      city: driver.city || '', languages: driver.languages || 'Spanish',
+      experience_level: driver.experience_level || 'Standard',
+      license_number: driver.license_number || '', license_expiry: driver.license_expiry || '',
+      bank_account: driver.bank_account || '', vip_compatible: !!driver.vip_compatible,
+      photo_url: driver.photo_url || '', emergency_contact: '', emergency_phone: '',
+    })
+  }, [driver?.id, driver?.profile_complete])
 
   const fetchMetrics = useCallback(async () => {
     try {
@@ -150,9 +129,15 @@ export default function DriverPage() {
     } catch { /* non-critical */ }
   }, [driver?.id])
 
+  // First load once the profile is available.
   useEffect(() => {
     if (!driver?.profile_complete) return
+    fetchMetrics()
     fetchAssignments()
+  }, [driver?.profile_complete, driver?.id, fetchMetrics, fetchAssignments])
+
+  useEffect(() => {
+    if (!driver?.profile_complete) return
     const interval = setInterval(fetchAssignments, 60000)
     return () => clearInterval(interval)
   }, [driver?.profile_complete, fetchAssignments])
@@ -166,6 +151,76 @@ export default function DriverPage() {
     'driver.trip_completed': () => { fetchAssignments() },
   }, { pollMs: 20000 })
 
+  const pendingOffer = useMemo(
+    () => assignments.find(isPendingOffer) || null,
+    [assignments],
+  )
+  const activeTrip = useMemo(
+    () => assignments.find(a => ACTIVE_STATUSES.includes(a.status)) || null,
+    [assignments],
+  )
+
+  // Live GPS: the watch starts only while the driver is on shift and stops as
+  // soon as the driver disconnects.
+  useEffect(() => {
+    if (!isOnline) return
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setGpsStatus('GPS no disponible')
+      return
+    }
+
+    let lastSentAt = 0
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const { latitude, longitude, heading, speed, accuracy } = pos.coords
+        setCoords({ lat: latitude, lng: longitude })
+        setGpsStatus('GPS activo')
+
+        const now = Date.now()
+        if (now - lastSentAt < 15000) return
+        lastSentAt = now
+        fetch('/api/driver/location', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lat: latitude, lng: longitude, heading, speed, accuracy }),
+        }).catch(() => {})
+      },
+      () => setGpsStatus('Sin señal GPS'),
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 },
+    )
+
+    return () => navigator.geolocation.clearWatch(watchId)
+  }, [isOnline])
+
+  // Geocode the active trip destination so the map can show the drop-off pin.
+  useEffect(() => {
+    const address = activeTrip?.destination_address
+    if (!address) {
+      setDestination(null)
+      return
+    }
+    let cancelled = false
+    fetch(`/api/geocode?q=${encodeURIComponent(address)}`)
+      .then(r => r.json())
+      .then(data => {
+        if (cancelled) return
+        const first = Array.isArray(data) ? data[0] : null
+        if (!first) {
+          setDestination(null)
+          return
+        }
+        const lat = parseFloat(first.lat)
+        const lng = parseFloat(first.lon ?? first.lng)
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+          setDestination(null)
+          return
+        }
+        setDestination({ lat, lng, label: address })
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [activeTrip?.destination_address])
+
   const handleToggleOnline = () => {
     setConfirmingOnline(true)
   }
@@ -174,23 +229,29 @@ export default function DriverPage() {
     setTogglingOnline(true)
     try {
       const nextOnline = !isOnline
+      const nextStatus = nextOnline ? 'available' : 'inactive'
       const res = await fetch('/api/driver/status', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: nextOnline ? 'available' : 'inactive' }),
+        body: JSON.stringify({ status: nextStatus }),
       })
-      if (res.ok) {
-        setIsOnline(nextOnline)
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
         setConfirmingOnline(false)
-        if (!nextOnline) {
-          setGpsStatus('')
-          fetch('/api/driver/location', { method: 'DELETE' }).catch(() => {})
-        }
+        showToast(data.error || 'No se pudo actualizar tu estado')
+        return
+      }
+      setStatus(nextStatus)
+      setConfirmingOnline(false)
+      if (!nextOnline) {
+        setGpsStatus('')
+        fetch('/api/driver/location', { method: 'DELETE' }).catch(() => {})
       } else {
-        setConfirmingOnline(false)
+        showToast('Conectado. Estás disponible para recibir servicios.')
       }
     } catch {
       setConfirmingOnline(false)
+      showToast('Error de red al actualizar tu estado')
     } finally {
       setTogglingOnline(false)
     }
@@ -199,16 +260,6 @@ export default function DriverPage() {
   const isLicenseExpired = Boolean(
     driver?.license_expiry && new Date(driver.license_expiry).getTime() < Date.now(),
   )
-
-  const isOfferCancelled = (a: Assignment) =>
-    ['cancelled', 'completed'].includes(a.order_status || '') ||
-    ['cancelled', 'completed'].includes(a.order_dispatch_status || '')
-
-  const isPendingOffer = (a: Assignment) =>
-    ['pending_acceptance', 'offered'].includes(a.status) && !isOfferCancelled(a)
-
-  const pendingOffer = assignments.find(isPendingOffer) || null
-  const activeTrip = assignments.find(a => ['accepted', 'confirmed', 'confirmed_to_client', 'en_route', 'in_progress'].includes(a.status)) || null
 
   const handlePanicTrigger = async () => {
     if (!panicConfirm) {
@@ -222,8 +273,8 @@ export default function DriverPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId: activeTrip?.order_id || null,
-          lat: coords.lat,
-          lng: coords.lng,
+          lat: coords?.lat ?? 0,
+          lng: coords?.lng ?? 0,
           note: `Alerta SOS activada en viaje ${activeTrip?.booking_reference || ''}`,
         }),
       })
@@ -242,13 +293,13 @@ export default function DriverPage() {
         : `/api/assignments/${assignmentId}/decline`
       const res = await fetch(endpoint, { method: 'POST' })
       if (!res.ok) {
-        console.error(`Failed to ${action}`)
+        showToast(action === 'accept' ? 'No se pudo aceptar el servicio' : 'No se pudo rechazar el servicio')
         return
       }
       await fetchAssignments()
       fetchMetrics()
-    } catch (err) {
-      console.error(`Failed to ${action}`, err)
+    } catch {
+      showToast('Error de red al procesar la asignación')
     } finally {
       setActionLoading(null)
     }
@@ -257,14 +308,14 @@ export default function DriverPage() {
   const filteredAssignments = assignments.filter(a => {
     if (!isOnline) return false
     if (activeTab === 'pending') return isPendingOffer(a)
-    if (activeTab === 'active') return ['accepted', 'confirmed', 'confirmed_to_client', 'en_route', 'in_progress'].includes(a.status)
-    return ['declined', 'completed', 'cancelled', 'expired'].includes(a.status)
+    if (activeTab === 'active') return ACTIVE_STATUSES.includes(a.status)
+    return HISTORY_STATUSES.includes(a.status)
   })
 
   const tabCounts = {
     pending: assignments.filter(isPendingOffer).length,
-    active: assignments.filter(a => ['accepted', 'confirmed', 'confirmed_to_client', 'en_route', 'in_progress'].includes(a.status)).length,
-    history: assignments.filter(a => ['declined', 'completed', 'cancelled', 'expired'].includes(a.status)).length,
+    active: assignments.filter(a => ACTIVE_STATUSES.includes(a.status)).length,
+    history: assignments.filter(a => HISTORY_STATUSES.includes(a.status)).length,
   }
 
   const tabLabels: Record<Tab, string> = {
@@ -282,14 +333,14 @@ export default function DriverPage() {
         body: JSON.stringify({ ...form, vip_compatible: form.vip_compatible }),
       })
       if (res.ok) {
-        const data = await fetch('/api/driver/ensure').then(r => r.json())
-        if (data.driver) {
-          setDriver(data.driver)
-          setEditMode(false)
-        }
+        await refresh()
+        setEditMode(false)
+        showToast('Perfil actualizado')
+      } else {
+        showToast('No se pudo guardar el perfil')
       }
-    } catch (err) {
-      console.error('Failed to save', err)
+    } catch {
+      showToast('Error de red al guardar el perfil')
     } finally {
       setSaving(false)
     }
@@ -297,7 +348,7 @@ export default function DriverPage() {
 
   if (loading) {
     return (
-      <div className="h-screen w-full flex flex-col items-center justify-center bg-[var(--bg)]">
+      <div className="h-full w-full flex flex-col items-center justify-center bg-[var(--bg)]">
         <div className="w-8 h-8 rounded-full border-2 border-[var(--border)] border-t-[var(--accent-gold)] animate-spin" />
       </div>
     )
@@ -455,7 +506,7 @@ export default function DriverPage() {
 
   const bottomSheet = isOnline && pendingOffer && !activeTrip ? (
     <div style={{
-      position: 'absolute', left: 16, right: 16, bottom: 120, zIndex: 100,
+      position: 'absolute', left: 16, right: 16, bottom: 100, zIndex: 100,
       pointerEvents: 'auto',
       padding: 20, borderRadius: 16,
       background: 'rgba(17, 19, 24, 0.96)',
@@ -513,7 +564,7 @@ export default function DriverPage() {
     </div>
   ) : activeTrip ? (
     <div style={{
-      position: 'absolute', left: 16, right: 16, bottom: 120, zIndex: 100,
+      position: 'absolute', left: 16, right: 16, bottom: 100, zIndex: 100,
       pointerEvents: 'auto',
       padding: 20, borderRadius: 16,
       background: 'rgba(17, 19, 24, 0.96)',
@@ -541,7 +592,7 @@ export default function DriverPage() {
       </div>
       <div style={{ display: 'flex', gap: 10 }}>
         <button
-          onClick={() => window.open(`/driver/assignments`, '_blank')}
+          onClick={() => window.open('/driver/assignments', '_blank')}
           style={{
             flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
             height: 48, borderRadius: 12, background: '#3b82f6', color: '#fff',
@@ -568,39 +619,66 @@ export default function DriverPage() {
     </div>
   ) : null
 
+  // The bottom sheet owns the screen while a trip is being offered or served.
+  const showAssignmentPanel = isOnline && !pendingOffer && !activeTrip
+
   return (
-    <div style={{ height: '100vh', background: 'var(--bg)', position: 'relative', overflow: 'hidden' }}>
+    <div style={{ position: 'absolute', inset: 0, background: 'var(--bg)', overflow: 'hidden' }}>
       {/* ── MAPA A PANTALLA COMPLETA ── */}
-      <div style={{
-        position: 'absolute', inset: 0,
-        width: '100%', height: '100%',
-        background: 'var(--bg-secondary)', zIndex: 0,
-      }}>
-        <iframe
-          title="Driver Map"
-          src={`https://www.openstreetmap.org/export/embed.html?bbox=${(coords.lng - 0.03).toFixed(5)},${(coords.lat - 0.03).toFixed(5)},${(coords.lng + 0.03).toFixed(5)},${(coords.lat + 0.03).toFixed(5)}&layer=mapnik&marker=${coords.lat.toFixed(5)},${coords.lng.toFixed(5)}`}
-          style={{ width: '100%', height: '100%', border: 0, display: 'block' }}
-          loading="lazy"
-        />
+      <div style={{ position: 'absolute', inset: 0, zIndex: 0, background: 'var(--bg-secondary)' }}>
+        <DriverMap position={coords} destination={destination} follow={isOnline} />
+        {!coords && (
+          <div style={{
+            position: 'absolute', top: 96, left: 0, right: 0,
+            display: 'flex', justifyContent: 'center', pointerEvents: 'none', zIndex: 5,
+          }}>
+            <div style={{
+              padding: '8px 14px', borderRadius: 999,
+              background: 'rgba(11, 13, 20, 0.85)', color: '#fff',
+              fontSize: 12, fontWeight: 600, backdropFilter: 'blur(8px)',
+            }}>
+              {isOnline ? 'Obteniendo tu ubicación GPS…' : 'Conéctate para compartir tu ubicación'}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ── HEADER SUPERIOR ── */}
       <div style={{
         position: 'absolute', top: 0, left: 0, right: 0,
-        zIndex: 10, padding: '16px 24px',
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        zIndex: 60, padding: '16px 24px',
+        display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between',
         pointerEvents: 'none',
       }}>
-        <div style={{ pointerEvents: 'auto' }}>
-          <h1 style={{
-            fontSize: 20, fontWeight: 700, color: '#fff', margin: 0,
-            textShadow: '0 2px 4px rgba(0,0,0,0.3)',
-          }}>
-            {driver.name}
-          </h1>
-          <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.8)', margin: '2px 0 0' }}>
-            {gpsStatus || (isOnline ? 'Conectado · Listo para servicios' : 'Desconectado')}
-          </p>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, pointerEvents: 'auto' }}>
+          <button
+            onClick={openSidebar}
+            className="driver-mobile-menu-btn"
+            aria-label="Abrir menú"
+            style={{
+              display: 'none',
+              width: 40, height: 40, borderRadius: 10,
+              border: '1px solid rgba(255,255,255,0.2)',
+              background: 'rgba(11, 13, 20, 0.8)', color: '#fff',
+              alignItems: 'center', justifyContent: 'center',
+              cursor: 'pointer', backdropFilter: 'blur(8px)',
+            }}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+          <div>
+            <h1 style={{
+              fontSize: 20, fontWeight: 700, color: '#fff', margin: 0,
+              textShadow: '0 2px 4px rgba(0,0,0,0.5)',
+            }}>
+              {driver.name}
+            </h1>
+            <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.85)', margin: '2px 0 0', textShadow: '0 1px 3px rgba(0,0,0,0.5)' }}>
+              {gpsStatus || (isOnline ? 'Conectado · Listo para servicios' : 'Desconectado')}
+            </p>
+          </div>
         </div>
         <div style={{ pointerEvents: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
           <div style={{
@@ -635,20 +713,18 @@ export default function DriverPage() {
 
       {/* ── BOTÓN FLOTANTE INICIAR / STOP ── */}
       <div style={{
-        position: 'absolute', bottom: 32, left: '50%', transform: 'translateX(-50%)',
-        zIndex: 50, pointerEvents: 'none',
+        position: 'absolute', bottom: 24, left: '50%', transform: 'translateX(-50%)',
+        zIndex: 90, pointerEvents: 'none',
         display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8,
       }}>
         {isLicenseExpired && (
-          <div style={{ pointerEvents: 'auto' }}>
-            <div style={{
-              pointerEvents: 'auto',
-              padding: '6px 14px', borderRadius: 8,
-              background: 'rgba(239,68,80,0.92)', color: '#fff',
-              fontSize: 12, fontWeight: 600,
-            }}>
-              Licencia vencida — actualiza tus documentos
-            </div>
+          <div style={{
+            pointerEvents: 'auto',
+            padding: '6px 14px', borderRadius: 8,
+            background: 'rgba(239,68,80,0.92)', color: '#fff',
+            fontSize: 12, fontWeight: 600,
+          }}>
+            Licencia vencida — actualiza tus documentos
           </div>
         )}
         <button
@@ -682,125 +758,128 @@ export default function DriverPage() {
       {/* ── BOTTOM SHEET (viaje entrante o activo) ── */}
       {bottomSheet}
 
-      {/* ── TABS DE ASIGNACIONES ── */}
-      <div style={{
-        position: 'absolute', bottom: 80, left: 0, right: 0,
-        zIndex: 60, pointerEvents: 'auto',
-        padding: '12px 24px',
-        background: 'rgba(11, 13, 20, 0.4)',
-        backdropFilter: 'blur(8px)',
-        borderBottom: '1px solid rgba(255,255,255,0.08)',
-        display: 'flex', justifyContent: 'center', gap: 8,
-      }}>
-        {(['pending', 'active', 'history'] as Tab[]).map(tab => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            style={{
-              padding: '8px 16px', borderRadius: 10, fontSize: 12, fontWeight: 600,
-              background: activeTab === tab ? 'rgba(212, 168, 75, 0.15)' : 'transparent',
-              color: activeTab === tab ? 'var(--accent-gold)' : 'rgba(255,255,255,0.7)',
-              border: `1px solid ${activeTab === tab ? 'var(--accent-gold)' : 'rgba(255,255,255,0.2)'}`,
-              cursor: 'pointer', transition: 'all 200ms',
-            }}
-          >
-            {tabLabels[tab]}
-            <span style={{ marginLeft: 6, opacity: 0.6 }}>{tabCounts[tab]}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* ── LISTA DE ASIGNACIONES (cuando está en línea) ── */}
-      {isOnline && (
-        <div style={{
-          position: 'absolute', bottom: 150, left: 0, right: 0,
-          zIndex: 70, pointerEvents: 'none',
-          padding: '16px 24px', maxWidth: 500, margin: '0 auto',
-        }}>
-          <div style={{ pointerEvents: 'auto' }}>
-            {filteredAssignments.length === 0 ? (
-              <div style={{
-                display: 'flex', flexDirection: 'column', alignItems: 'center',
-                justifyContent: 'center', padding: '40px 20px', textAlign: 'center',
-                color: 'rgba(255,255,255,0.5)',
-              }}>
-                <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" style={{ marginBottom: 12, opacity: 0.4 }}>
-                  <rect x="1" y="3" width="15" height="13" rx="2" /><polygon points="16 8 20 8 23 11 23 16 16 16 16 8" />
-                  <circle cx="5.5" cy="18.5" r="2.5" /><circle cx="18.5" cy="18.5" r="2.5" />
-                </svg>
-                <p style={{ fontSize: 13, margin: 0 }}>
-                  {!isOnline ? 'Conéctate para recibir asignaciones' : 'No hay asignaciones disponibles'}
-                </p>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {filteredAssignments.map(a => {
-                  const statusInfo = STATUS_STYLES[a.status] || { label: a.status, bg: 'rgba(100,100,100,0.12)', fg: 'var(--ui-fg-secondary)', border: 'rgba(100,100,100,0.25)' }
-                  return (
-                    <div
-                      key={a.id}
-                      style={{
-                        background: 'rgba(17, 19, 24, 0.9)', border: '1px solid rgba(255,255,255,0.1)',
-                        borderRadius: 12, padding: 16,
-                        color: '#fff', backdropFilter: 'blur(8px)',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 8 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <span style={{
-                            display: 'inline-block', padding: '3px 10px', borderRadius: 8,
-                            fontSize: 10, fontWeight: 600,
-                            background: statusInfo.bg, color: statusInfo.fg,
-                            border: `1px solid ${statusInfo.border}`,
-                          }}>
-                            {statusInfo.label}
-                          </span>
-                          <span style={{ fontSize: 11, opacity: 0.6 }}>#{a.order_number || a.id}</span>
-                        </div>
-                        {['pending_acceptance', 'offered'].includes(a.status) && (
-                          <div style={{ display: 'flex', gap: 6 }}>
-                            <button
-                              onClick={() => handleAction(a.id, 'accept')}
-                              disabled={actionLoading === a.id}
-                              style={{
-                                padding: '5px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600,
-                                background: 'var(--ui-accent)', color: 'var(--ui-bg)', border: 'none',
-                                cursor: 'pointer', opacity: actionLoading === a.id ? 0.5 : 1,
-                              }}
-                            >
-                              {actionLoading === a.id ? '...' : 'Aceptar'}
-                            </button>
-                            <button
-                              onClick={() => handleAction(a.id, 'decline')}
-                              disabled={actionLoading === a.id}
-                              style={{
-                                padding: '5px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600,
-                                background: 'rgba(248, 113, 113, 0.2)', color: '#ef4450',
-                                border: '1px solid rgba(248, 113, 113, 0.3)', cursor: 'pointer',
-                                opacity: actionLoading === a.id ? 0.5 : 1,
-                              }}
-                            >
-                              Rechazar
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12, opacity: 0.9 }}>
-                        {a.customer_name && <div><span style={{ color: 'rgba(255,255,255,0.5)' }}>Cliente:</span> {a.customer_name}</div>}
-                        {a.customer_phone && <div><span style={{ color: 'rgba(255,255,255,0.5)' }}>Teléfono:</span> {a.customer_phone}</div>}
-                        {a.flight_number && <div><span style={{ color: 'rgba(255,255,255,0.5)' }}>Vuelo:</span> {a.airline} {a.flight_number}</div>}
-                        {a.arrival_date && <div><span style={{ color: 'rgba(255,255,255,0.5)' }}>Llegada:</span> {a.arrival_date} {a.arrival_time}</div>}
-                        {a.destination_address && <div style={{ gridColumn: '1 / -1' }}><span style={{ color: 'rgba(255,255,255,0.5)' }}>Destino:</span> {a.destination_address}</div>}
-                        {a.package_name && <div><span style={{ color: 'rgba(255,255,255,0.5)' }}>Paquete:</span> {a.package_name}</div>}
-                      </div>
-                      {a.observations && <div style={{ marginTop: 8, fontSize: 11, opacity: 0.6, fontStyle: 'italic' }}>Notas: {a.observations}</div>}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
+      {/* ── TABS Y LISTA DE ASIGNACIONES ── */}
+      {showAssignmentPanel && (
+        <>
+          <div style={{
+            position: 'absolute', bottom: 96, left: 0, right: 0,
+            zIndex: 60, pointerEvents: 'auto',
+            padding: '12px 24px',
+            background: 'rgba(11, 13, 20, 0.4)',
+            backdropFilter: 'blur(8px)',
+            borderBottom: '1px solid rgba(255,255,255,0.08)',
+            display: 'flex', justifyContent: 'center', gap: 8,
+          }}>
+            {(['pending', 'active', 'history'] as Tab[]).map(tab => (
+              <button
+                key={tab}
+                onClick={() => setActiveTab(tab)}
+                style={{
+                  padding: '8px 16px', borderRadius: 10, fontSize: 12, fontWeight: 600,
+                  background: activeTab === tab ? 'rgba(212, 168, 75, 0.15)' : 'transparent',
+                  color: activeTab === tab ? 'var(--accent-gold)' : 'rgba(255,255,255,0.7)',
+                  border: `1px solid ${activeTab === tab ? 'var(--accent-gold)' : 'rgba(255,255,255,0.2)'}`,
+                  cursor: 'pointer', transition: 'all 200ms',
+                }}
+              >
+                {tabLabels[tab]}
+                <span style={{ marginLeft: 6, opacity: 0.6 }}>{tabCounts[tab]}</span>
+              </button>
+            ))}
           </div>
-        </div>
+
+          <div style={{
+            position: 'absolute', bottom: 152, left: 0, right: 0,
+            zIndex: 70, pointerEvents: 'none',
+            padding: '16px 24px', maxWidth: 500, margin: '0 auto',
+          }}>
+            <div style={{ pointerEvents: 'auto' }}>
+              {filteredAssignments.length === 0 ? (
+                <div style={{
+                  display: 'flex', flexDirection: 'column', alignItems: 'center',
+                  justifyContent: 'center', padding: '24px 20px', textAlign: 'center',
+                  color: 'rgba(255,255,255,0.6)',
+                  background: 'rgba(17, 19, 24, 0.75)', borderRadius: 12,
+                  backdropFilter: 'blur(8px)',
+                }}>
+                  <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" style={{ marginBottom: 10, opacity: 0.5 }}>
+                    <rect x="1" y="3" width="15" height="13" rx="2" /><polygon points="16 8 20 8 23 11 23 16 16 16 16 8" />
+                    <circle cx="5.5" cy="18.5" r="2.5" /><circle cx="18.5" cy="18.5" r="2.5" />
+                  </svg>
+                  <p style={{ fontSize: 13, margin: 0 }}>
+                    No hay {tabLabels[activeTab].toLowerCase()} por ahora
+                  </p>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {filteredAssignments.map(a => {
+                    const statusInfo = STATUS_STYLES[a.status] || { label: a.status, bg: 'rgba(100,100,100,0.12)', fg: 'var(--ui-fg-secondary)', border: 'rgba(100,100,100,0.25)' }
+                    return (
+                      <div
+                        key={a.id}
+                        style={{
+                          background: 'rgba(17, 19, 24, 0.9)', border: '1px solid rgba(255,255,255,0.1)',
+                          borderRadius: 12, padding: 16,
+                          color: '#fff', backdropFilter: 'blur(8px)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{
+                              display: 'inline-block', padding: '3px 10px', borderRadius: 8,
+                              fontSize: 10, fontWeight: 600,
+                              background: statusInfo.bg, color: statusInfo.fg,
+                              border: `1px solid ${statusInfo.border}`,
+                            }}>
+                              {statusInfo.label}
+                            </span>
+                            <span style={{ fontSize: 11, opacity: 0.6 }}>#{a.order_number || a.id}</span>
+                          </div>
+                          {['pending_acceptance', 'offered'].includes(a.status) && (
+                            <div style={{ display: 'flex', gap: 6 }}>
+                              <button
+                                onClick={() => handleAction(a.id, 'accept')}
+                                disabled={actionLoading === a.id}
+                                style={{
+                                  padding: '5px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600,
+                                  background: 'var(--ui-accent)', color: 'var(--ui-bg)', border: 'none',
+                                  cursor: 'pointer', opacity: actionLoading === a.id ? 0.5 : 1,
+                                }}
+                              >
+                                {actionLoading === a.id ? '...' : 'Aceptar'}
+                              </button>
+                              <button
+                                onClick={() => handleAction(a.id, 'decline')}
+                                disabled={actionLoading === a.id}
+                                style={{
+                                  padding: '5px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600,
+                                  background: 'rgba(248, 113, 113, 0.2)', color: '#ef4450',
+                                  border: '1px solid rgba(248, 113, 113, 0.3)', cursor: 'pointer',
+                                  opacity: actionLoading === a.id ? 0.5 : 1,
+                                }}
+                              >
+                                Rechazar
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12, opacity: 0.9 }}>
+                          {a.customer_name && <div><span style={{ color: 'rgba(255,255,255,0.5)' }}>Cliente:</span> {a.customer_name}</div>}
+                          {a.customer_phone && <div><span style={{ color: 'rgba(255,255,255,0.5)' }}>Teléfono:</span> {a.customer_phone}</div>}
+                          {a.flight_number && <div><span style={{ color: 'rgba(255,255,255,0.5)' }}>Vuelo:</span> {a.airline} {a.flight_number}</div>}
+                          {a.arrival_date && <div><span style={{ color: 'rgba(255,255,255,0.5)' }}>Llegada:</span> {a.arrival_date} {a.arrival_time}</div>}
+                          {a.destination_address && <div style={{ gridColumn: '1 / -1' }}><span style={{ color: 'rgba(255,255,255,0.5)' }}>Destino:</span> {a.destination_address}</div>}
+                          {a.package_name && <div><span style={{ color: 'rgba(255,255,255,0.5)' }}>Paquete:</span> {a.package_name}</div>}
+                        </div>
+                        {a.observations && <div style={{ marginTop: 8, fontSize: 11, opacity: 0.6, fontStyle: 'italic' }}>Notas: {a.observations}</div>}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </>
       )}
 
       {/* ── MODAL CONECTAR / DESCONECTAR ── */}
@@ -814,6 +893,9 @@ export default function DriverPage() {
           onClick={() => setConfirmingOnline(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={isOnline ? 'Desconectarse como conductor' : 'Conectarse como conductor'}
             style={{
               background: 'var(--surface)', border: '1px solid var(--border)',
               borderRadius: 12, padding: 24, maxWidth: 420, width: '90%',
@@ -828,6 +910,7 @@ export default function DriverPage() {
               </h2>
               <button
                 onClick={() => setConfirmingOnline(false)}
+                aria-label="Cerrar"
                 style={{ background: 'none', border: 'none', color: 'var(--fg-muted)', cursor: 'pointer', padding: 4 }}
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -838,11 +921,11 @@ export default function DriverPage() {
             <p style={{ fontSize: 13, color: 'var(--fg-muted)', margin: 0, lineHeight: 1.5 }}>
               {isOnline
                 ? '¿Estás seguro de que quieres desconectarte? No recibirás nuevas asignaciones mientras estés desconectado.'
-                : '¿Estás seguro de que quieres conectarte como conductor y comenzar a recibir asignaciones?'}
+                : '¿Estás seguro de que quieres conectarte como conductor? Recibirás solicitudes y compartirás tu ubicación en tiempo real mientras estés conectado.'}
             </p>
             <div style={{ display: 'flex', gap: 10 }}>
               <button
-                onClick={() => { setConfirmingOnline(false); confirmToggleOnline() }}
+                onClick={confirmToggleOnline}
                 disabled={togglingOnline}
                 style={{
                   flex: 1, padding: '10px 16px', borderRadius: 8,
