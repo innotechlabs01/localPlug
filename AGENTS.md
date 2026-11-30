@@ -50,3 +50,16 @@ For context about n8n Docker volume naming and SQLITE_READONLY fixes, refer to:
 specs/015-n8n-docker-volume-naming/plan.md
 
 <!-- SPECKIT END -->
+
+<!-- AGENT-STACK START -->
+## Stack & verification (read before any work)
+
+- **Stack**: Next.js 15 (App Router) + React 18 + TypeScript strict + Tailwind 3 · Clerk v7 (auth) · Polar (payments) · Turso/libSQL via `@lp/db` factory + Drizzle (optional) · Upstash Redis REST (rate limit) · Evolution API + n8n (WhatsApp) · Leaflet (maps) · Vitest + Testing Library.
+- **Workspace**: pnpm workspaces + Turborepo. `packages/*` = auth, communication, config, db, domains, events, shared, types, validation. `apps/worker` = background worker. **This repo has no Go API** (the `apps/api` rules in the parent repo belong to MR Training, not here).
+- **Commands**: `pnpm dev` · `pnpm build` (MUST be preceded by `rm -rf .next`, otherwise it fails with `PageNotFoundError`) · `pnpm test` (vitest) · `npx tsc --noEmit` · `pnpm lint`.
+- **Verification gate**: `npx tsc --noEmit` + `pnpm build` + `npx vitest run` must pass before claiming done.
+  - Pre-existing failures (NOT caused by your change, do not fix unless asked): `tests/app/api/chat/**` and `tests/app/auth/callback/**` — 11 tests.
+  - **ESLint gap**: `pnpm lint` (`eslint .`) does **not** cover `app/**` — the flat config has no matching `files` entry, so app code is reported as "File ignored because no matching configuration was supplied". "Lint clean" only means `packages/**` and `docs/**` were linted.
+- **Auth-gated routes** (`/admin`, `/driver`, `/hotel`) redirect to sign-in without a Clerk session: an automated browser cannot validate them. Use the logged-in browser (OpenCode `browse` MCP) or report the limitation honestly — never claim a check you did not run.
+- **Antigravity CLI**: when another agent invokes this CLI as a second brain, default to read-only analysis, answer with verifiable file paths, and state clearly what you could not observe.
+<!-- AGENT-STACK END -->
