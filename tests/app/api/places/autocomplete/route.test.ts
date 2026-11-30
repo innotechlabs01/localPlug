@@ -1,26 +1,28 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET } from '@/app/api/places/autocomplete/route'
 
-function request(query: string) {
-  return new Request(`http://localhost:3000/api/places/autocomplete?q=${encodeURIComponent(query)}`)
+function request(query: string, sessionToken?: string) {
+  const params = new URLSearchParams({ q: query })
+  if (sessionToken) params.set('session_token', sessionToken)
+  return new Request(`http://localhost:3000/api/places/autocomplete?${params.toString()}`)
 }
 
-function photonResponse() {
+function placesNewResponse() {
   return {
     ok: true,
     json: async () => ({
-      features: [
+      suggestions: [
         {
-          properties: {
-            osm_type: 'W',
-            osm_id: 42,
-            name: 'Carrera 43A',
-            locality: 'El Poblado',
-            city: 'Medellín',
-            state: 'Antioquia',
-            country: 'Colombia',
+          placePrediction: {
+            placeId: 'ChIJVf7Pb6kpRI4R2NFITwL29WE',
+            text: {
+              text: 'Provenza, Carrera 35, El Poblado, Medellín, Antioquia, Colombia',
+            },
+            structuredFormat: {
+              mainText: { text: 'Provenza' },
+              secondaryText: { text: 'Carrera 35, El Poblado, Medellín, Antioquia, Colombia' },
+            },
           },
-          geometry: { coordinates: [-75.567, 6.2088] },
         },
       ],
     }),
@@ -29,10 +31,20 @@ function photonResponse() {
 
 describe('GET /api/places/autocomplete', () => {
   const fetchMock = vi.fn()
+  const originalKey = process.env.GOOGLE_MAPS_API_KEY
 
   beforeEach(() => {
     vi.clearAllMocks()
+    process.env.GOOGLE_MAPS_API_KEY = 'test-google-key'
     vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    if (originalKey === undefined) {
+      delete process.env.GOOGLE_MAPS_API_KEY
+    } else {
+      process.env.GOOGLE_MAPS_API_KEY = originalKey
+    }
   })
 
   it('rejects queries shorter than three characters', async () => {
@@ -41,80 +53,60 @@ describe('GET /api/places/autocomplete', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('returns curated neighbourhoods and Medellín-bounded Photon results', async () => {
-    fetchMock.mockResolvedValue(photonResponse())
-
+  it('returns 500 when GOOGLE_MAPS_API_KEY is missing', async () => {
+    delete process.env.GOOGLE_MAPS_API_KEY
     const res = await GET(request('Provenza'))
+    expect(res.status).toBe(500)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('calls Google Places API (New) with session token and returns mapped suggestions', async () => {
+    fetchMock.mockResolvedValue(placesNewResponse())
+
+    const res = await GET(request('Provenza', 'session-123'))
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(body.success).toBe(true)
-    expect(body.suggestions).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'local-provenza',
-          label: 'Provenza, El Poblado',
-          lat: 6.2088,
-          lng: -75.5627,
-        }),
-        expect.objectContaining({
-          label: 'Carrera 43A, El Poblado',
-          lat: 6.2088,
-          lng: -75.567,
-        }),
-      ]),
-    )
+    expect(body).toEqual({
+      success: true,
+      suggestions: [
+        {
+          id: 'ChIJVf7Pb6kpRI4R2NFITwL29WE',
+          label: 'Provenza',
+          detail: 'Carrera 35, El Poblado, Medellín, Antioquia, Colombia',
+          lat: null,
+          lng: null,
+        },
+      ],
+    })
 
     const [url, options] = fetchMock.mock.calls[0]
-    expect(url).toContain('photon.komoot.io/api')
-    expect(url).toContain('bbox=-75.72%2C6.15%2C-75.45%2C6.32')
-    // Photon rejects lang=es, which made every free-text search return 400.
-    expect(url).not.toContain('lang=')
-    expect(options.headers['User-Agent']).toContain('LocalPlug')
+    expect(url).toBe('https://places.googleapis.com/v1/places:autocomplete')
+    expect(options.method).toBe('POST')
+    expect(options.headers['X-Goog-Api-Key']).toBe('test-google-key')
+    expect(options.headers['X-Goog-FieldMask']).toContain('suggestions.placePrediction.placeId')
+    const sentBody = JSON.parse(options.body)
+    expect(sentBody).toMatchObject({
+      input: 'Provenza',
+      languageCode: 'es',
+      regionCode: 'CO',
+      includedRegionCodes: ['CO'],
+      sessionToken: 'session-123',
+    })
   })
 
-  it('labels numbered streets from Photon street and housenumber', async () => {
+  it('returns 500 when the upstream Places API fails', async () => {
     fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        features: [
-          {
-            properties: {
-              osm_type: 'W',
-              osm_id: 43,
-              street: 'Calle 10',
-              housenumber: '20-35',
-              city: 'Medellín',
-              state: 'Antioquia',
-              country: 'Colombia',
-            },
-            geometry: { coordinates: [-75.567, 6.2088] },
-          },
-        ],
-      }),
+      ok: false,
+      status: 403,
+      text: async () => 'PERMISSION_DENIED',
     })
 
-    const res = await GET(request('Calle 10'))
-    await expect(res.json()).resolves.toMatchObject({
-      suggestions: expect.arrayContaining([
-        expect.objectContaining({ label: 'Calle 10 20-35' }),
-      ]),
-    })
-  })
-
-  it('still returns curated places when the upstream geocoder fails', async () => {
-    fetchMock.mockRejectedValue(new Error('upstream down'))
     const res = await GET(request('Laureles'))
-    expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toMatchObject({
-      success: true,
-      suggestions: expect.arrayContaining([
-        expect.objectContaining({ id: 'local-laureles', lat: 6.2445 }),
-      ]),
-    })
+    expect(res.status).toBe(500)
   })
 
   it('returns an empty list when nothing matches', async () => {
-    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ features: [] }) })
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({}) })
     const res = await GET(request('Calle Inexistente 98765'))
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toMatchObject({ success: true, suggestions: [] })

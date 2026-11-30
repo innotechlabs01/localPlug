@@ -1,10 +1,16 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useEffect } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useClerk } from '@clerk/nextjs'
 import { InactivityGuard } from '@/components/shared/InactivityGuard'
+import {
+  DriverProvider,
+  DriverShellProvider,
+  useDriverContext,
+  useDriverShell,
+} from './driver-context'
 
 interface NavLink {
   label: string
@@ -57,21 +63,24 @@ const navLinks: NavLink[] = [
 ]
 
 export default function DriverLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <DriverProvider>
+      <DriverShellProvider>
+        <DriverShell>{children}</DriverShell>
+      </DriverShellProvider>
+    </DriverProvider>
+  )
+}
+
+function DriverShell({ children }: { children: React.ReactNode }) {
   const { signOut } = useClerk()
   const pathname = usePathname()
-  const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [driverStatus, setDriverStatus] = useState<string>('inactive')
-  const [toggling, setToggling] = useState(false)
+  const { sidebarOpen, openSidebar, closeSidebar } = useDriverShell()
+  const { driver, isOnline } = useDriverContext()
 
-  // Load or auto-onboard driver profile from DB on mount (Clerk is auth-only)
-  useEffect(() => {
-    fetch('/api/driver/ensure')
-      .then(r => r.json())
-      .then(data => {
-        if (data.driver?.status) setDriverStatus(data.driver.status)
-      })
-      .catch(() => {})
-  }, [])
+  // The dashboard is a full-bleed map: it renders its own floating header and
+  // hides the standard topbar so the map can fill the whole viewport.
+  const isMapView = pathname === '/driver'
 
   // Register PWA service worker (driver portal)
   useEffect(() => {
@@ -97,32 +106,14 @@ export default function DriverLayout({ children }: { children: React.ReactNode }
     }
   }, [])
 
-  const toggleStatus = async () => {
-    if (toggling) return
-    setToggling(true)
-    try {
-      const newStatus = driverStatus === 'available' ? 'inactive' : 'available'
-      const res = await fetch('/api/driver/status', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
-      })
-      if (res.ok) {
-        setDriverStatus(newStatus)
-      }
-    } catch {
-      // ignore
-    } finally {
-      setToggling(false)
-    }
-  }
+  const driverName = driver?.name || 'Conductor'
 
   return (
     <div className="driver-app" style={{ display: 'flex', height: '100dvh', overflow: 'hidden', background: 'var(--bg-dark)' }}>
       {sidebarOpen && (
         <div
-          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 40 }}
-          onClick={() => setSidebarOpen(false)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 60 }}
+          onClick={closeSidebar}
         />
       )}
 
@@ -133,7 +124,7 @@ export default function DriverLayout({ children }: { children: React.ReactNode }
           top: 0,
           bottom: 0,
           left: 0,
-          zIndex: 50,
+          zIndex: 70,
           width: 'var(--nav-width)',
           display: 'flex',
           flexDirection: 'column',
@@ -157,7 +148,7 @@ export default function DriverLayout({ children }: { children: React.ReactNode }
           </div>
           <div>
             <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.2 }}>Driver Portal</div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', letterSpacing: '0.3px' }}>LocalPlug</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', letterSpacing: '0.3px' }}>{driverName}</div>
           </div>
         </div>
 
@@ -170,7 +161,7 @@ export default function DriverLayout({ children }: { children: React.ReactNode }
               <Link
                 key={link.href}
                 href={link.href}
-                onClick={() => setSidebarOpen(false)}
+                onClick={closeSidebar}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -218,13 +209,14 @@ export default function DriverLayout({ children }: { children: React.ReactNode }
           })}
         </nav>
 
+        {/* Status is read-only here: connecting/disconnecting lives in the
+            dashboard so it always goes through the confirmation modal. */}
         <div style={{ padding: '12px 8px 4px' }}>
-          <button
-            onClick={toggleStatus}
-            disabled={toggling}
-            role="switch"
-            aria-checked={driverStatus === 'available'}
-            aria-label={driverStatus === 'available' ? 'Desactivar sesión' : 'Activar sesión'}
+          <Link
+            href="/driver"
+            onClick={closeSidebar}
+            role="status"
+            aria-label={isOnline ? 'Conectado. Ir al mapa' : 'Desconectado. Ir al mapa'}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -234,29 +226,28 @@ export default function DriverLayout({ children }: { children: React.ReactNode }
               borderRadius: 8,
               fontSize: 13,
               fontWeight: 500,
-              color: driverStatus === 'available' ? 'var(--ui-accent)' : 'var(--ui-fg-muted)',
-              background: driverStatus === 'available' ? 'rgba(74,222,128,0.1)' : 'transparent',
-              border: `1px solid ${driverStatus === 'available' ? 'rgba(74,222,128,0.2)' : 'var(--border)'}`,
-              cursor: toggling ? 'wait' : 'pointer',
-              transition: 'all 200ms ease',
-              opacity: toggling ? 0.6 : 1,
+              color: isOnline ? 'var(--ui-accent)' : 'var(--ui-fg-muted)',
+              background: isOnline ? 'rgba(74,222,128,0.1)' : 'transparent',
+              border: `1px solid ${isOnline ? 'rgba(74,222,128,0.2)' : 'var(--border)'}`,
+              cursor: 'pointer',
+              textDecoration: 'none',
             }}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{
                 width: 8, height: 8, borderRadius: '50%',
-                background: driverStatus === 'available' ? 'var(--ui-accent)' : 'var(--ui-fg-muted)',
-                boxShadow: driverStatus === 'available' ? '0 0 8px rgba(74,222,128,0.5)' : 'none',
+                background: isOnline ? 'var(--ui-accent)' : 'var(--ui-fg-muted)',
+                boxShadow: isOnline ? '0 0 8px rgba(74,222,128,0.5)' : 'none',
               }} />
-              {driverStatus === 'available' ? 'Activo' : 'Inactivo'}
+              {isOnline ? 'Activo' : 'Inactivo'}
             </span>
             <span style={{
               fontSize: 11, color: 'var(--text-muted)',
-              transform: driverStatus === 'available' ? 'scaleX(1)' : 'scaleX(-1)',
+              transform: isOnline ? 'scaleX(1)' : 'scaleX(-1)',
             }}>
-              {driverStatus === 'available' ? '● ONLINE' : '○ OFFLINE'}
+              {isOnline ? '● ONLINE' : '○ OFFLINE'}
             </span>
-          </button>
+          </Link>
         </div>
 
         <div style={{ padding: '12px 8px', borderTop: '1px solid var(--border)' }}>
@@ -303,64 +294,71 @@ export default function DriverLayout({ children }: { children: React.ReactNode }
         </div>
       </aside>
 
-      <div className="driver-main" style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        <header
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '0 24px',
-            height: 'var(--topbar-height)',
-            background: 'var(--bg-secondary)',
-            borderBottom: '1px solid var(--border)',
-            position: 'sticky',
-            top: 0,
-            zIndex: 50,
-            backdropFilter: 'blur(12px)',
-            WebkitBackdropFilter: 'blur(12px)',
-          }}
-        >
-          <button
-            onClick={() => setSidebarOpen(true)}
-            className="driver-mobile-menu-btn"
+      <div className="driver-main" style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' }}>
+        {!isMapView && (
+          <header
             style={{
-              display: 'none',
-              width: 36, height: 36, padding: 0,
-              borderRadius: 8, border: 'none',
-              background: 'transparent',
-              color: 'var(--text-secondary)',
-              cursor: 'pointer',
-              alignItems: 'center', justifyContent: 'center',
-              transition: 'all 200ms cubic-bezier(0.4, 0, 0.2, 1)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '0 24px',
+              height: 'var(--topbar-height)',
+              background: 'var(--bg-secondary)',
+              borderBottom: '1px solid var(--border)',
+              position: 'sticky',
+              top: 0,
+              zIndex: 50,
+              backdropFilter: 'blur(12px)',
+              WebkitBackdropFilter: 'blur(12px)',
             }}
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
-            </svg>
-          </button>
-          <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--fg)' }}>Panel de Conductor</div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
+            <button
+              onClick={openSidebar}
+              className="driver-mobile-menu-btn"
+              aria-label="Abrir menú"
               style={{
-                width: 36, height: 36, borderRadius: '50%',
-                background: 'linear-gradient(135deg, var(--ui-accent-gold), var(--ui-gold))',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                color: 'var(--ui-bg)', fontWeight: 600, fontSize: 13,
+                display: 'none',
+                width: 36, height: 36, padding: 0,
+                borderRadius: 8, border: 'none',
+                background: 'transparent',
+                color: 'var(--text-secondary)',
                 cursor: 'pointer',
-                transition: 'opacity 200ms cubic-bezier(0.4, 0, 0.2, 1)',
+                alignItems: 'center', justifyContent: 'center',
+                transition: 'all 200ms cubic-bezier(0.4, 0, 0.2, 1)',
               }}
-              onMouseEnter={(e) => { e.currentTarget.style.opacity = '0.8' }}
-              onMouseLeave={(e) => { e.currentTarget.style.opacity = '1' }}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                <circle cx="12" cy="7" r="4" />
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
               </svg>
+            </button>
+            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--fg)' }}>Panel de Conductor</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <div
+                style={{
+                  width: 36, height: 36, borderRadius: '50%',
+                  background: 'linear-gradient(135deg, var(--ui-accent-gold), var(--ui-gold))',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  color: 'var(--ui-bg)', fontWeight: 600, fontSize: 13,
+                  cursor: 'pointer',
+                  transition: 'opacity 200ms cubic-bezier(0.4, 0, 0.2, 1)',
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.opacity = '0.8' }}
+                onMouseLeave={(e) => { e.currentTarget.style.opacity = '1' }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                  <circle cx="12" cy="7" r="4" />
+                </svg>
+              </div>
             </div>
-          </div>
-        </header>
+          </header>
+        )}
 
-        <main style={{ flex: 1, overflowY: 'auto', padding: 24, maxWidth: 1400, width: '100%', margin: '0 auto' }}>
+        <main
+          style={isMapView
+            ? { position: 'absolute', inset: 0, overflow: 'hidden', padding: 0, maxWidth: 'none', margin: 0 }
+            : { flex: 1, overflowY: 'auto', padding: 24, maxWidth: 1400, width: '100%', margin: '0 auto' }}
+        >
           {children}
         </main>
       </div>

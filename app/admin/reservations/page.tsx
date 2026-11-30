@@ -44,7 +44,7 @@ export default function AdminReservations() {
     loadReservations()
     const interval = setInterval(() => {
       if (!document.hidden) loadReservations(true)
-    }, 30000)
+    }, 60000)
     return () => clearInterval(interval)
   }, [])
 

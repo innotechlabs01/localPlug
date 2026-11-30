@@ -77,9 +77,9 @@ export default function StepPayment({
   const paymentT = t.booking.steps.payment
   const [error, setError] = useState<string | null>(null)
   const [phase, setPhase] = useState<'ready' | 'redirecting'>('ready')
-  const [consents, setConsents] = useState({ terms: false, privacy: false, refund: false })
+  const [consents, setConsents] = useState({ terms: false, privacy: false, refund: false, termsAndConditions: false })
   const [modalPage, setModalPage] = useState<'terms' | 'privacy' | 'refund' | null>(null)
-  const allConsentsAccepted = consents.terms && consents.privacy && consents.refund
+  const allConsentsAccepted = consents.terms && consents.privacy && consents.refund && consents.termsAndConditions
 
   const handlePay = useCallback(async () => {
     setPhase('redirecting')
@@ -400,8 +400,25 @@ export default function StepPayment({
           </span>
         </label>
 
-        {!allConsentsAccepted && (
-          <p className="text-[12px] text-[var(--text-muted)] ml-7">{paymentT.mustAccept}</p>
+        <div className="my-4">
+          <div className="flex items-start gap-3 cursor-pointer group">
+            <input
+              type="checkbox"
+              checked={consents.termsAndConditions}
+              onChange={(e) => setConsents(prev => ({ ...prev, termsAndConditions: e.target.checked }))}
+              className="mt-1 h-4 w-4 rounded border-[var(--border)] bg-[var(--bg-card)] text-[var(--accent-gold)] focus:ring-[var(--accent-gold)] focus:ring-offset-0"
+            />
+            <span className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+              {'I accept the Terms and Conditions'}{' '}
+              <button type="button" onClick={() => setModalPage('terms')} className="text-[var(--accent-gold)] underline hover:text-[var(--accent-gold-light)]">{paymentT.termsLink}</button>
+            </span>
+          </div>
+        </div>
+
+        {!consents.termsAndConditions && (
+          <p className="text-[12px] text-[var(--ui-danger)] mt-1 ml-7">
+            {'You must accept the Terms and Conditions to continue'}
+          </p>
         )}
       </div>
 

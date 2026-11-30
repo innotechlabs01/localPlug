@@ -1,113 +1,110 @@
 import { NextResponse } from 'next/server'
-import { filterLocalPlaces } from '@/lib/rides/places'
 
 export interface PlaceSuggestion {
   id: string
   label: string
   detail: string
-  lat: number
-  lng: number
+  lat: number | null
+  lng: number | null
 }
 
-interface PhotonFeature {
-  properties?: {
-    osm_id?: number
-    osm_type?: string
-    name?: string
-    street?: string
-    housenumber?: string
-    locality?: string
-    district?: string
-    city?: string
-    state?: string
-    country?: string
-  }
-  geometry?: { coordinates?: [number, number] }
+interface NewPlacesAutocompleteResponse {
+  suggestions?: Array<{
+    placePrediction?: {
+      placeId?: string
+      text?: { text?: string }
+      structuredFormat?: {
+        mainText?: { text?: string }
+        secondaryText?: { text?: string }
+      }
+    }
+  }>
 }
 
-const CACHE_TTL_MS = 5 * 60 * 1000
-const CACHE_LIMIT = 100
-const MEDELLIN_BBOX = '-75.72,6.15,-75.45,6.32'
-const cache = new Map<string, { at: number; suggestions: PlaceSuggestion[] }>()
+const AUTOCOMPLETE_FIELD_MASK = [
+  'suggestions.placePrediction.placeId',
+  'suggestions.placePrediction.text.text',
+  'suggestions.placePrediction.structuredFormat.mainText.text',
+  'suggestions.placePrediction.structuredFormat.secondaryText.text',
+].join(',')
 
-function labelFromFeature(props: NonNullable<PhotonFeature['properties']>): string {
-  const street = [props.street, props.housenumber].filter(Boolean).join(' ')
-  const name = props.name || street || 'Dirección'
-  const qualifier = props.locality || props.district || ''
-  return [name, qualifier].filter(Boolean).join(', ')
+// Bias results toward Medellín metro area while still allowing any address in Colombia.
+const MEDELLIN_LOCATION_BIAS = {
+  circle: {
+    center: {
+      latitude: 6.2442,
+      longitude: -75.5812,
+    },
+    radius: 50000.0,
+  },
 }
 
-function detailFromFeature(props: NonNullable<PhotonFeature['properties']>): string {
-  return [props.city, props.state, props.country]
-    .filter(Boolean)
-    .join(', ')
-}
-
-export async function GET(req: Request) {
-  const query = (new URL(req.url).searchParams.get('q') || '').trim()
+export async function GET(req: Request): Promise<NextResponse> {
+  const { searchParams } = new URL(req.url)
+  const query = (searchParams.get('q') || '').trim()
   if (query.length < 3) {
     return NextResponse.json({ error: 'Query too short' }, { status: 400 })
   }
 
-  const key = query.toLocaleLowerCase('es-CO')
-  const cached = cache.get(key)
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
-    return NextResponse.json({ success: true, suggestions: cached.suggestions })
+  const apiKey = process.env.GOOGLE_MAPS_API_KEY
+  if (!apiKey) {
+    return NextResponse.json(
+      { error: 'Google Maps API key not configured' },
+      { status: 500 },
+    )
   }
 
-  const suggestions: PlaceSuggestion[] = filterLocalPlaces(query).map((place) => ({
-    id: place.id,
-    label: place.label,
-    detail: place.detail,
-    lat: place.lat,
-    lng: place.lng,
-  }))
-  const seen = new Set(suggestions.map((place) => place.id))
+  const sessionToken = (searchParams.get('session_token') || '').trim()
 
   try {
-    // Photon only accepts default/de/en/fr. Sending lang=es makes every
-    // request fail with 400, so the free-text provider is left at its default.
-    const params = new URLSearchParams({
-      q: query,
-      bbox: MEDELLIN_BBOX,
-      limit: '6',
-    })
-    const res = await fetch(`https://photon.komoot.io/api/?${params.toString()}`, {
-      headers: { 'User-Agent': 'LocalPlug/1.0 (https://localplug.vercel.app)' },
+    const requestBody: Record<string, unknown> = {
+      input: query,
+      languageCode: 'es',
+      regionCode: 'CO',
+      includedRegionCodes: ['CO'],
+      locationBias: MEDELLIN_LOCATION_BIAS,
+    }
+    if (sessionToken) {
+      requestBody.sessionToken = sessionToken
+    }
+
+    const res = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask': AUTOCOMPLETE_FIELD_MASK,
+      },
+      body: JSON.stringify(requestBody),
       signal: AbortSignal.timeout(5000),
       cache: 'no-store',
     })
 
-    if (res.ok) {
-      const data = (await res.json()) as { features?: PhotonFeature[] }
-      for (const feature of data.features || []) {
-        const coords = feature.geometry?.coordinates
-        const props = feature.properties
-        if (!props || !Array.isArray(coords) || coords.length < 2) continue
-        const [lng, lat] = coords
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
-        const id = `${props.osm_type || 'osm'}-${props.osm_id || `${lat},${lng}`}`
-        if (seen.has(id)) continue
-        seen.add(id)
-        suggestions.push({
-          id,
-          label: labelFromFeature(props),
-          detail: detailFromFeature(props),
-          lat,
-          lng,
-        })
-      }
+    if (!res.ok) {
+      const errorText = await res.text().catch(() => '')
+      throw new Error(`Google Places API (New) responded ${res.status}: ${errorText}`)
     }
+
+    const data = (await res.json()) as NewPlacesAutocompleteResponse
+    const suggestions: PlaceSuggestion[] = (data.suggestions || [])
+      .map((item) => item.placePrediction)
+      .filter((p): p is NonNullable<typeof p> => Boolean(p?.placeId))
+      .map((p) => {
+        const fullText = p.text?.text || ''
+        const mainText = p.structuredFormat?.mainText?.text || fullText
+        const secondaryText = p.structuredFormat?.secondaryText?.text || fullText
+        return {
+          id: p.placeId!,
+          label: mainText,
+          detail: secondaryText,
+          lat: null,
+          lng: null,
+        }
+      })
+
+    return NextResponse.json({ success: true, suggestions })
   } catch (err) {
-    console.error('[Places Autocomplete] upstream error:', err)
+    console.error('[Places Autocomplete] error:', err)
+    return NextResponse.json({ error: 'Autocomplete failed' }, { status: 500 })
   }
-
-  const limited = suggestions.slice(0, 8)
-  if (cache.size >= CACHE_LIMIT) {
-    const oldestKey = cache.keys().next().value
-    if (oldestKey) cache.delete(oldestKey)
-  }
-  cache.set(key, { at: Date.now(), suggestions: limited })
-
-  return NextResponse.json({ success: true, suggestions: limited })
 }
