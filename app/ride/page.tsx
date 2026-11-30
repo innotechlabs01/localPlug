@@ -3,10 +3,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import Link from 'next/link'
 import { useAuth, SignInButton } from '@clerk/nextjs'
-import RideMap from '@/app/components/ui/ride-map'
+import RideMap, { type RideMapPoint, type DriverMapPoint } from '@/app/components/ui/ride-map'
 import AddressAutocomplete, { type AddressSuggestion } from '@/app/components/ui/address-autocomplete'
 import { calculateRideQuote } from '@/lib/rides/fare'
 import { LOCAL_PLACES } from '@/lib/rides/places'
+import { useToast } from '@/lib/admin/toast-context'
 
 interface PricingRule {
   category: string
@@ -20,8 +21,8 @@ interface PricingRule {
 }
 
 interface MapPoint {
-  lat: number
-  lng: number
+  lat: number | null
+  lng: number | null
   label: string
 }
 
@@ -122,6 +123,8 @@ export default function RideAppPage() {
   const [followGps, setFollowGps] = useState(true)
   const [pwaStandalone, setPwaStandalone] = useState(false)
   const followGpsRef = useRef(true)
+  // ID del watchPosition activo para poder limpiarlo al desmontar el efecto.
+  const watchIdRef = useRef<number | null>(null)
   const [pickupAddress, setPickupAddress] = useState(GPS_PICKUP)
   const [pickupPlace, setPickupPlace] = useState<AddressSuggestion | null>(null)
   const [destination, setDestination] = useState('')
@@ -144,10 +147,13 @@ export default function RideAppPage() {
   const [rideToken, setRideToken] = useState<string | null>(null)
   const [activeRide, setActiveRide] = useState<ActiveRide | null>(null)
   const [rideTerminal, setRideTerminal] = useState(false)
+  const [canceling, setCanceling] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [history, setHistory] = useState<RideHistoryItem[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
+  const [availableDrivers, setAvailableDrivers] = useState<DriverMapPoint[]>([])
+  const { showToast } = useToast()
 
   // A ref keeps the long-lived watchPosition callback in sync with the UI flag.
   const setGpsFollow = useCallback((value: boolean) => {
@@ -180,33 +186,58 @@ export default function RideAppPage() {
         if (Number.isFinite(Number(d.taxRate))) setTaxRate(Number(d.taxRate))
       })
       .catch(() => {})
+    }, [])
 
-    try {
-      const urlParams = new URLSearchParams(window.location.search)
-      const qRide = urlParams.get('ride')
-      const qToken = urlParams.get('token')
-      if (qRide && qToken) {
-        setActiveRideId(Number(qRide))
-        setRideToken(qToken)
-        localStorage.setItem('lp_active_ride', JSON.stringify({ rideId: Number(qRide), rideToken: qToken }))
-        return
-      }
-      const saved = localStorage.getItem('lp_active_ride')
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        if (parsed?.rideId && parsed?.rideToken) {
-          setActiveRideId(Number(parsed.rideId))
-          setRideToken(String(parsed.rideToken))
+    // Fetch available drivers for the map (refresh every 30 seconds)
+    useEffect(() => {
+      const fetchDrivers = async () => {
+        try {
+          const res = await fetch('/api/drivers/available', { cache: 'no-store' })
+          if (res.ok) {
+            const data = await res.json()
+            if (data.success && Array.isArray(data.drivers)) {
+              setAvailableDrivers(data.drivers)
+            }
+          }
+        } catch {
+          // Non-critical: driver map is a nice-to-have
         }
       }
-    } catch { /* ignore */ }
-  }, [])
+      fetchDrivers()
+      const timer = setInterval(fetchDrivers, 30000)
+      return () => clearInterval(timer)
+    }, [])
+
+    // Restore saved ride from URL (?ride=&token=) or localStorage
+    useEffect(() => {
+      try {
+        const urlParams = new URLSearchParams(window.location.search)
+        const qRide = urlParams.get('ride')
+        const qToken = urlParams.get('token')
+        if (qRide && qToken) {
+          setActiveRideId(Number(qRide))
+          setRideToken(qToken)
+          localStorage.setItem('lp_active_ride', JSON.stringify({ rideId: Number(qRide), rideToken: qToken }))
+          return
+        }
+        const saved = localStorage.getItem('lp_active_ride')
+        if (saved) {
+          const parsed = JSON.parse(saved)
+          if (parsed?.rideId && parsed?.rideToken) {
+            setActiveRideId(Number(parsed.rideId))
+            setRideToken(String(parsed.rideToken))
+          }
+        }
+      } catch { /* ignore */ }
+    }, [])
 
   // Debounced road estimate. Stops with coordinates travel as real OSRM
   // waypoints in display order, so the reported distance already includes them.
   useEffect(() => {
     const query = destination.trim()
-    if (query.length < 4 || isAirportDestination) {
+    const hasValidDestination =
+      destinationPlace?.lat != null && destinationPlace?.lng != null
+    if (!hasValidDestination || isAirportDestination) {
       setRouteStatus('idle')
       setRouteCoordinates([])
       setRouteDurationMin(null)
@@ -260,6 +291,18 @@ export default function RideAppPage() {
     return () => media.removeEventListener('change', sync)
   }, [])
 
+  // Reads the current geolocation permission state without triggering a
+  // browser prompt. Returns null when the Permissions API is unavailable.
+  const checkGpsPermission = useCallback(async (): Promise<PermissionState | null> => {
+    if (!('geolocation' in navigator) || !('permissions' in navigator)) return null
+    try {
+      const status = await navigator.permissions.query({ name: 'geolocation' })
+      return status.state
+    } catch {
+      return null
+    }
+  }, [])
+
   // watchPosition both requests permission and keeps the A pin current while
   // the rider is moving. Manual pickup selection stops following the device.
   useEffect(() => {
@@ -271,21 +314,43 @@ export default function RideAppPage() {
       setGpsState('unavailable')
       return
     }
-    setGpsState('prompt')
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        if (!followGpsRef.current) return
-        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude })
-        setGpsState('granted')
-        setPickupPlace(null)
-        setPickupAddress(GPS_PICKUP)
-      },
-      (err) => {
-        setGpsState(err.code === err.PERMISSION_DENIED ? 'denied' : 'unavailable')
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
-    )
-    return () => navigator.geolocation.clearWatch(watchId)
+
+    let mounted = true
+    watchIdRef.current = null
+
+    ;(async () => {
+      // Never start watchPosition blindly: after a denial the browser won't
+      // re-prompt, so we surface the denied state instead of failing silently.
+      const state = await checkGpsPermission()
+      if (!mounted) return
+      if (state === 'denied') {
+        setGpsState('denied')
+        return
+      }
+      setGpsState('prompt')
+      watchIdRef.current = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (!followGpsRef.current) return
+          setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude })
+          setGpsState('granted')
+          setPickupPlace(null)
+          setPickupAddress(GPS_PICKUP)
+        },
+        (err) => {
+          if (!mounted) return
+          setGpsState(err.code === err.PERMISSION_DENIED ? 'denied' : 'unavailable')
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
+      )
+    })()
+
+    return () => {
+      mounted = false
+      if (watchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(watchIdRef.current)
+        watchIdRef.current = null
+      }
+    }
   }, [])
 
   // Quick destination chips are position-aware road distances, not fixed copy.
@@ -301,13 +366,16 @@ export default function RideAppPage() {
     return () => { cancelled = true }
   }, [coords.lat, coords.lng])
 
-  const requestGps = () => {
+  const [gpsDialogOpen, setGpsDialogOpen] = useState(false)
+
+  const requestGps = async () => {
     setGpsFollow(true)
-    setGpsState('prompt')
     if (!('geolocation' in navigator)) {
       setGpsState('unavailable')
       return
     }
+
+    setGpsState('prompt')
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude })
@@ -317,6 +385,9 @@ export default function RideAppPage() {
       },
       (err) => {
         setGpsState(err.code === err.PERMISSION_DENIED ? 'denied' : 'unavailable')
+        if (err.code === err.PERMISSION_DENIED) {
+          setGpsDialogOpen(true)
+        }
       },
       { enableHighAccuracy: true, timeout: 10000 },
     )
@@ -440,7 +511,32 @@ export default function RideAppPage() {
     setRideToken(null)
     setActiveRide(null)
     setRideTerminal(false)
+    setCanceling(false)
     try { localStorage.removeItem('lp_active_ride') } catch { /* ignore */ }
+  }
+
+  const cancelRide = async () => {
+    if (!activeRideId || canceling) return
+    setCanceling(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/rides/${activeRideId}/cancel`, {
+        method: 'POST',
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setError(data.error || 'No se pudo cancelar la reserva')
+        return
+      }
+      setRideTerminal(true)
+      setActiveRide(null)
+      setError(null)
+      showToast('Reserva cancelada y reembolso procesado')
+    } catch {
+      setError('Error de red al cancelar')
+    } finally {
+      setCanceling(false)
+    }
   }
 
   const pickupPoint: MapPoint | null = pickupPlace
@@ -463,14 +559,24 @@ export default function RideAppPage() {
   const rideRefunded = String(activeRide?.paymentStatus || '').toLowerCase() === 'refunded'
   const rideAwaitingPayment = !activeRide || String(activeRide.paymentStatus || '') === 'pending'
 
+  const stopsWithCoords: RideMapPoint[] = stops
+    .filter((s) => s.lat != null && s.lng != null && s.label.trim())
+    .map((s) => ({
+      lat: s.lat!,
+      lng: s.lng!,
+      label: s.label.trim(),
+    }))
+
   return (
     <div className="relative h-dvh w-full overflow-hidden bg-[#0b0d14] text-[#f0f2f5] flex flex-col">
-      {/* Full-bleed map: A = pickup, B = destination, D = assigned driver */}
+      {/* Full-bleed map: A = pickup, B = destination, C.. = stops, D = driver */}
       <div className="absolute inset-0 z-0">
         <RideMap
           pickup={pickupPoint}
           destination={destinationPoint}
+          stops={stopsWithCoords}
           driver={driverPoint}
+          availableDrivers={availableDrivers}
           routeCoordinates={routeCoordinates}
         />
       </div>
@@ -705,6 +811,21 @@ export default function RideAppPage() {
                 <strong className="text-white">${Number(activeRide?.price || estimatedPrice).toFixed(2)} USD</strong>
               </div>
 
+              {!rideCancelled && activeRide?.paymentStatus !== 'refunded' && (
+                <div className="mt-3">
+                  <button
+                    onClick={cancelRide}
+                    disabled={canceling}
+                    className="w-full py-2.5 rounded-xl border border-red-500/30 bg-red-500/10 text-red-400 text-xs font-bold hover:bg-red-500/20 transition-all"
+                  >
+                    {canceling ? 'Cancelando...' : 'Cancelar viaje'}
+                  </button>
+                  <p className="text-[10px] text-red-500/70 mt-1 text-center">
+                    El reembolso se procesará en 5-10 días hábiles
+                  </p>
+                </div>
+              )}
+
               {!isSignedIn && (
                 <div className="p-3 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2">
                   <span className="text-[11px] text-zinc-300">¿Guardar recibo e historial?</span>
@@ -738,10 +859,13 @@ export default function RideAppPage() {
                       setPickupAddress(value.trim() ? value : GPS_PICKUP)
                     }}
                     onSelect={suggestion => {
-                      if (!suggestion) return
+                      if (!suggestion || suggestion.lat == null || suggestion.lng == null) return
+                      const lat = Number(suggestion.lat)
+                      const lng = Number(suggestion.lng)
+                      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return
                       setGpsFollow(false)
                       setPickupPlace(suggestion)
-                      setCoords({ lat: suggestion.lat, lng: suggestion.lng })
+                      setCoords({ lat, lng })
                       setPickupAddress(suggestion.label)
                     }}
                     placeholder="¿Dónde te recogemos? (GPS o dirección)"
@@ -756,63 +880,78 @@ export default function RideAppPage() {
                 {gpsState === 'denied' && (
                   <button
                     type="button"
-                    onClick={requestGps}
+                    onClick={() => void requestGps()}
                     className="ml-8 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[10px] font-semibold text-amber-200"
                   >
                     Permitir ubicación del dispositivo
                   </button>
                 )}
-                {stops.map((stop, idx) => (
-                  <div key={stop.id} className="flex items-center gap-1.5">
-                    <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[11px] font-extrabold text-zinc-950">{idx + 1}</span>
-                    <AddressAutocomplete
-                      aria-label={`Parada ${idx + 1}`}
-                      className="flex-1"
-                      value={stop.label}
-                      onChange={value => setStops(previous => previous.map((item, i) =>
-                        i === idx ? { ...item, label: value, lat: undefined, lng: undefined } : item))}
-                      onSelect={suggestion => {
-                        if (!suggestion) return
-                        setStops(previous => previous.map((item, i) => i === idx ? {
-                          id: item.id,
-                          label: suggestion.label,
-                          lat: suggestion.lat,
-                          lng: suggestion.lng,
-                        } : item))
-                      }}
-                      placeholder={`Parada ${idx + 1} (Ej: Centro Comercial Santa Fe)`}
-                      inputClassName="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500"
-                    />
-                    <div className="flex shrink-0 flex-col gap-0.5">
+                <div className="space-y-2">
+                  <p className="text-[10px] text-zinc-400 mt-2 mb-1">
+                    Arrastra las paradas para ordenar el recorrido:
+                  </p>
+                  {stops.map((stop, idx) => (
+                    <div key={stop.id} className="flex items-center gap-1.5 relative group">
+                      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-[11px] font-extrabold text-zinc-950">
+                        {idx + 1}
+                      </div>
+                      <div className="flex-1 flex items-center gap-2">
+                        <span className="text-[10px] text-zinc-500 mr-2 cursor-grab group-hover:cursor-grabbing">⋮⋮</span>
+                        <AddressAutocomplete
+                          aria-label={`Parada ${idx + 1}`}
+                          className="flex-1"
+                          value={stop.label}
+                          onChange={value => setStops(previous => previous.map((item, i) =>
+                            i === idx ? { ...item, label: value, lat: undefined, lng: undefined } : item))}
+                          onSelect={suggestion => {
+                            if (!suggestion) return
+                            setStops(previous => previous.map((item, i) => i === idx ? {
+                              id: item.id,
+                              label: suggestion.label,
+                              lat: suggestion.lat ?? undefined,
+                              lng: suggestion.lng ?? undefined,
+                            } : item))
+                          }}
+                          placeholder={`Parada ${idx + 1} (Ej: Centro Comercial Santa Fe)`}
+                          inputClassName="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <div className="flex shrink-0 flex-col gap-0.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveStop(idx, -1)}
+                          aria-label={`Subir parada ${idx + 1}`}
+                          className="rounded bg-white/5 px-2 py-1 text-[11px] text-zinc-400 disabled:opacity-30 hover:text-emerald-400 hover:bg-white/10 transition-all"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === stops.length - 1}
+                          onClick={() => moveStop(idx, 1)}
+                          aria-label={`Bajar parada ${idx + 1}`}
+                          className="rounded bg-white/5 px-2 py-1 text-[11px] text-zinc-400 disabled:opacity-30 hover:text-emerald-400 hover:bg-white/10 transition-all"
+                        >
+                          ↓
+                        </button>
+                      </div>
                       <button
                         type="button"
-                        disabled={idx === 0}
-                        onClick={() => moveStop(idx, -1)}
-                        aria-label={`Subir parada ${idx + 1}`}
-                        className="rounded bg-white/5 px-2 text-[11px] text-zinc-300 disabled:opacity-25 hover:not-disabled:text-white"
+                        onClick={() => setStops(previous => previous.filter((_, i) => i !== idx))}
+                        aria-label={`Quitar parada ${idx + 1}`}
+                        className="shrink-0 rounded-xl bg-zinc-900 px-2.5 py-2 text-xs text-zinc-400 hover:text-red-400 hover:bg-red-500/10 transition-all"
                       >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === stops.length - 1}
-                        onClick={() => moveStop(idx, 1)}
-                        aria-label={`Bajar parada ${idx + 1}`}
-                        className="rounded bg-white/5 px-2 text-[11px] text-zinc-300 disabled:opacity-25 hover:not-disabled:text-white"
-                      >
-                        ↓
+                        ✕
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setStops(previous => previous.filter((_, i) => i !== idx))}
-                      aria-label={`Quitar parada ${idx + 1}`}
-                      className="shrink-0 rounded-xl bg-zinc-900 px-2.5 py-2 text-xs text-zinc-400 hover:text-red-400"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
+                  ))}
+                  {stops.some(stop => stop.label.trim() && (stop.lat == null || stop.lng == null)) && (
+                    <p className="pl-8 text-[10px] text-amber-300">
+                      Elige una sugerencia en cada parada para incluirla en la ruta.
+                    </p>
+                  )}
+                </div>
                 {stops.some(stop => stop.label.trim() && (stop.lat == null || stop.lng == null)) && (
                   <p className="pl-8 text-[10px] text-amber-300">
                     Elige una sugerencia en cada parada para incluirla en la ruta.
@@ -829,8 +968,8 @@ export default function RideAppPage() {
                       setDestinationPlace(suggestion)
                       if (suggestion) {
                         setResolvedDestination({
-                          lat: suggestion.lat,
-                          lng: suggestion.lng,
+                          lat: suggestion.lat ?? null,
+                          lng: suggestion.lng ?? null,
                           label: suggestion.label,
                         })
                       } else {
@@ -1030,6 +1169,72 @@ export default function RideAppPage() {
           )}
         </div>
       </div>
+
+      {/* GPS permission dialog — shown when the browser blocked location access */}
+      {gpsDialogOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <div
+            className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm"
+            onClick={() => setGpsDialogOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative z-50 bg-zinc-950 border border-white/10 rounded-2xl p-6 shadow-2xl w-full max-w-md mx-4">
+            <div className="flex items-start gap-3 mb-4">
+              <div className="w-10 h-10 rounded-full bg-amber-500/10 flex items-center justify-center text-amber-400">
+                🔒
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-white">Ubicación bloqueada</h3>
+                <p className="text-xs text-zinc-400 mt-1">
+                  El navegador no permite acceder a tu ubicación.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3 mb-6">
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Para activar la ubicación en <strong>Chrome</strong>:
+              </p>
+              <ol className="text-xs text-zinc-400 space-y-2 pl-4 list-decimal">
+                <li>
+                  Haz clic en el <strong>ícono de candado 🔒</strong> a la
+                  izquierda de la barra de direcciones.
+                </li>
+                <li>
+                  Selecciona <strong>Configuración del sitio</strong>.
+                </li>
+                <li>
+                  Busca <strong>Ubicación</strong> y cámbialo a
+                  <strong>Permitir</strong>.
+                </li>
+                <li>
+                  Vuelve a esta página y presiona <strong>Activar GPS</strong>.
+                </li>
+              </ol>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setGpsDialogOpen(false)}
+                className="flex-1 py-2.5 rounded-xl border border-white/10 text-xs text-zinc-400 hover:bg-white/5"
+              >
+                Cerrar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGpsDialogOpen(false)
+                  void requestGps()
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-bold hover:bg-emerald-400"
+              >
+                Intentar de nuevo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

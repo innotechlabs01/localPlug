@@ -1,32 +1,85 @@
 {
-  "name": "LocalPlug Driver",
-  "short_name": "Driver",
-  "description": "Portal del conductor LocalPlug — asignaciones, viajes y ganancias.",
-  "start_url": "/driver",
-  "scope": "/driver",
+  "name": "Medellín Premium Experience",
+  "short_name": "Medellín Premium",
+  "description": "Traslados al aeropuerto, paquetes VIP y experiencias premium en Medellín. Reserva tu traslado, consulta reservas y gestiona tu viaje.",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#0a0a0a",
-  "theme_color": "#0a0a0a",
+  "theme_color": "#d4a84b",
   "lang": "es",
+  "categories": ["travel", "transportation", "tourism"],
   "icons": [
     {
-      "src": "/images/icon/icon.png",
+      "src": "/images/icon/icon-72x72.png",
+      "sizes": "72x72",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/images/icon/icon-96x96.png",
+      "sizes": "96x96",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/images/icon/icon-128x128.png",
+      "sizes": "128x128",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/images/icon/icon-144x144.png",
+      "sizes": "144x144",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/images/icon/icon-152x152.png",
+      "sizes": "152x152",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/images/icon/icon-192x192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/images/icon/icon.png",
+      "src": "/images/icon/icon-384x384.png",
+      "sizes": "384x384",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/images/icon/icon-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/images/icon/icon.png",
+      "src": "/images/icon/icon-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     }
-  ]
+  ],
+  "shortcuts": [
+    {
+      "name": "Nueva reserva",
+      "description": "Reserva tu traslado al aeropuerto",
+      "url": "/booking",
+      "icons": [{ "src": "/images/icon/icon-192x192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Mis reservas",
+      "description": "Consulta tus reservas existentes",
+      "url": "/mis-reservas",
+      "icons": [{ "src": "/images/icon/icon-192x192.png", "sizes": "192x192" }]
+    }
+  ],
+  "related_applications": [],
+  "prefer_related_applications": false
 }

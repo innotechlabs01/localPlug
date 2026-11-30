@@ -69,7 +69,7 @@ export default function HotelReservationsPage() {
     fetchReservations()
     const interval = setInterval(() => {
       if (!document.hidden) fetchReservations(true)
-    }, 15000)
+    }, 30000)
     return () => clearInterval(interval)
   }, [fetchReservations])
 
@@ -81,7 +81,7 @@ export default function HotelReservationsPage() {
     'hotel.reschedule_requested': () => { fetchReservations() },
     'hotel.room_ready': () => { fetchReservations() },
     'hotel.room_cancelled': () => { fetchReservations() },
-  }, { pollMs: 8000 })
+  }, { pollMs: 15000 })
 
   const handleHotelAction = async (
     orderId: number,
