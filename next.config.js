@@ -72,16 +72,14 @@ const nextConfig = {
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'Strict-Transport-Security', value: 'max-age=63072000; includeSubDomains; preload' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
-          { key: 'Content-Security-Policy', value: cspHeader },
-        ],
-      },
-      // The driver portal needs GPS to show its live position on the map.
-      // It is the only surface allowed to read the geolocation permission.
-      {
-        source: '/driver/:path*',
-        headers: [
+          // Permissions-Policy is DOCUMENT scoped: a per-path header only
+          // applies to documents served from that path. The driver portal is
+          // reached through client-side navigation from the landing page, so
+          // a driver-only override left the document with geolocation=() and
+          // the GPS watch blocked. The browser permission prompt remains the
+          // real consent gate, so geolocation is allowed for our own origin.
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(self)' },
+          { key: 'Content-Security-Policy', value: cspHeader },
         ],
       },
     ]
