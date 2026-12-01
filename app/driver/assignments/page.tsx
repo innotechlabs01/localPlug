@@ -1,9 +1,18 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useEventStream } from '@/lib/use-event-stream'
 import { useToast } from '@/lib/admin/toast-context'
 import { useDriverContext } from '../driver-context'
+import {
+  ACTIVE_ASSIGNMENT_STATUSES,
+  HISTORY_ASSIGNMENT_STATUSES,
+  PENDING_ASSIGNMENT_STATUSES,
+  assignmentTabOf,
+  isOfferCancelled,
+  isPendingOffer,
+  type AssignmentTab,
+} from '../driver-status'
 
 interface Assignment {
   id: number
@@ -25,60 +34,98 @@ interface Assignment {
   destination_address: string | null
   airline: string | null
   airport_parking: number | null
+  order_status?: string | null
+  order_dispatch_status?: string | null
 }
 
-interface AssignmentCardProps {
-  assignment: Assignment
-  statusInfo: { label: string; bg: string; fg: string; border: string }
-  canAccept: boolean
-  actionLoading: number | null
-  handleDriverAction: (id: number, action: 'accept' | 'decline' | 'en_route' | 'pickedup' | 'complete' | 'cancel', reason?: string, metadata?: Record<string, unknown>) => void
+type DriverAction = 'accept' | 'decline' | 'en_route' | 'pickedup' | 'complete' | 'cancel'
+
+const STATUS_STYLES: Record<string, { label: string; bg: string; fg: string }> = {
+  pending: { label: 'Pendiente', bg: 'rgba(250, 204, 21, 0.15)', fg: '#facc15' },
+  pending_acceptance: { label: 'Esperando aceptación', bg: 'rgba(250, 204, 21, 0.15)', fg: '#facc15' },
+  offered: { label: 'Ofrecida', bg: 'rgba(96, 165, 250, 0.15)', fg: '#60a5fa' },
+  accepted: { label: 'Aceptada', bg: 'rgba(74, 222, 128, 0.15)', fg: '#4ade80' },
+  confirmed: { label: 'Confirmada', bg: 'rgba(74, 222, 128, 0.15)', fg: '#4ade80' },
+  confirmed_to_client: { label: 'Confirmada', bg: 'rgba(74, 222, 128, 0.15)', fg: '#4ade80' },
+  en_route: { label: 'En camino', bg: 'rgba(96, 165, 250, 0.15)', fg: '#60a5fa' },
+  in_progress: { label: 'Pasajero a bordo', bg: 'rgba(74, 222, 128, 0.15)', fg: '#4ade80' },
+  completed: { label: 'Completada', bg: 'rgba(16, 185, 129, 0.15)', fg: '#10b981' },
+  cancelled: { label: 'Cancelada', bg: 'rgba(239, 68, 80, 0.15)', fg: '#f87171' },
+  declined: { label: 'Rechazada', bg: 'rgba(239, 68, 80, 0.15)', fg: '#f87171' },
+  expired: { label: 'Expirada', bg: 'rgba(239, 68, 80, 0.15)', fg: '#f87171' },
 }
 
-const STATUS_STYLES: Record<string, { label: string; bg: string; fg: string; border: string }> = {
-  pending: { label: 'Pendiente', bg: 'rgba(250, 204, 21, 0.15)', fg: '#d97706', border: 'rgba(250, 204, 21, 0.25)' },
-  pending_acceptance: { label: 'Esperando aceptación', bg: 'rgba(250, 204, 21, 0.15)', fg: '#d97706', border: 'rgba(250, 204, 21, 0.25)' },
-  offered: { label: 'Ofrecida', bg: 'rgba(96, 165, 250, 0.15)', fg: '#3b82f6', border: 'rgba(96, 165, 250, 0.25)' },
-  accepted: { label: 'Aceptada', bg: 'rgba(74, 222, 128, 0.15)', fg: '#22c55e', border: 'rgba(74, 222, 128, 0.25)' },
-  confirmed_to_client: { label: 'Confirmada', bg: 'rgba(74, 222, 128, 0.15)', fg: '#22c55e', border: 'rgba(74, 222, 128, 0.25)' },
-  en_route: { label: 'En camino', bg: 'rgba(96, 165, 250, 0.15)', fg: '#3b82f6', border: 'rgba(96, 165, 250, 0.25)' },
-  in_progress: { label: 'Pasajero a bordo', bg: 'rgba(74, 222, 128, 0.15)', fg: '#22c55e', border: 'rgba(74, 222, 128, 0.25)' },
-  completed: { label: 'Completada', bg: 'rgba(16, 185, 129, 0.15)', fg: '#10b981', border: 'rgba(16, 185, 129, 0.25)' },
-  cancelled: { label: 'Cancelada', bg: 'rgba(239, 68, 80, 0.15)', fg: '#ef4444', border: 'rgba(239, 68, 80, 0.25)' },
-  declined: { label: 'Rechazada', bg: 'rgba(239, 68, 80, 0.15)', fg: '#ef4444', border: 'rgba(239, 68, 80, 0.25)' },
-  expired: { label: 'Expirada', bg: 'rgba(239, 68, 80, 0.15)', fg: '#ef4444', border: 'rgba(239, 68, 80, 0.25)' },
+const TAB_LABELS: Record<AssignmentTab, string> = {
+  pending: 'Pendientes',
+  active: 'Activas',
+  history: 'Historial',
 }
 
-type Tab = 'pending' | 'active' | 'history'
+const SURFACE = 'rgba(17, 19, 24, 0.92)'
+const BORDER = '1px solid rgba(255, 255, 255, 0.1)'
+const MUTED = '#9ca0b0'
+
+function Detail({ label, value }: { label: string; value: string | null | undefined }) {
+  return (
+    <div style={{ minWidth: 0 }}>
+      <div style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: 0.6, color: '#646880', marginBottom: 3 }}>
+        {label}
+      </div>
+      <div style={{ fontSize: 13, color: '#f0f2f5', wordBreak: 'break-word' }}>{value || '—'}</div>
+    </div>
+  )
+}
 
 export default function DriverAssignmentsPage() {
   const { showToast } = useToast()
   const { isOnline } = useDriverContext()
   const [assignments, setAssignments] = useState<Assignment[]>([])
   const [loading, setLoading] = useState(true)
-  const [activeTab, setActiveTab] = useState<Tab>('pending')
+  const [activeTab, setActiveTab] = useState<AssignmentTab>('pending')
   const [actionLoading, setActionLoading] = useState<number | null>(null)
+  const [listError, setListError] = useState<string | null>(null)
+
+  // Completion modal state. The modal used to be missing entirely: the
+  // driver tapped "Finalizar viaje" and nothing happened, so trips could
+  // never be closed.
   const [completingId, setCompletingId] = useState<number | null>(null)
   const [parkingAnswer, setParkingAnswer] = useState<'yes' | 'no' | null>(null)
   const [proofFile, setProofFile] = useState<File | null>(null)
   const [proofUrl, setProofUrl] = useState<string | null>(null)
   const [uploadingProof, setUploadingProof] = useState(false)
+  const [modalError, setModalError] = useState<string | null>(null)
+
+  // The tab is only auto-selected once: afterwards the driver decides.
+  const tabInitializedRef = useRef(false)
 
   const fetchAssignments = useCallback(async () => {
     try {
       const res = await fetch('/api/driver/my-assignments')
-      if (res.ok) {
-        const data = await res.json()
-        setAssignments(data.assignments || [])
-      } else {
-        showToast('No se pudieron cargar las asignaciones')
+      if (!res.ok) {
+        // Keep the last known list: a failed poll must not wipe the active
+        // trip from the screen.
+        setListError('No pudimos actualizar las asignaciones. Reintentando…')
+        return
+      }
+      const data = await res.json().catch(() => ({}))
+      const list: Assignment[] = Array.isArray(data.assignments) ? data.assignments : []
+      setAssignments(list)
+      setListError(null)
+
+      if (!tabInitializedRef.current) {
+        tabInitializedRef.current = true
+        // Open the tab that actually has work: an active trip outranks an
+        // empty pending list, otherwise the driver sees an empty page.
+        const hasPending = list.some(a => isPendingOffer(a))
+        const hasActive = list.some(a => ACTIVE_ASSIGNMENT_STATUSES.includes(a.status))
+        setActiveTab(hasPending ? 'pending' : hasActive ? 'active' : 'pending')
       }
     } catch {
-      showToast('Error de red cargando asignaciones')
+      setListError('Error de red cargando las asignaciones. Reintentando…')
     } finally {
       setLoading(false)
     }
-  }, [showToast])
+  }, [])
 
   useEffect(() => {
     fetchAssignments()
@@ -98,10 +145,10 @@ export default function DriverAssignmentsPage() {
 
   const handleDriverAction = async (
     assignmentId: number,
-    action: 'accept' | 'decline' | 'en_route' | 'pickedup' | 'complete' | 'cancel',
+    action: DriverAction,
     reason?: string,
-    metadata?: Record<string, unknown>
-  ) => {
+    metadata?: Record<string, unknown>,
+  ): Promise<boolean> => {
     setActionLoading(assignmentId)
     try {
       const res = await fetch(`/api/driver/assignments/${assignmentId}/action`, {
@@ -111,318 +158,481 @@ export default function DriverAssignmentsPage() {
       })
       if (res.ok) {
         await fetchAssignments()
-      } else {
-        const data = await res.json().catch(() => ({}))
-        showToast(data.error || 'No se pudo procesar la acción')
+        return true
       }
+      const data = await res.json().catch(() => ({}))
+      showToast(data.error || 'No se pudo procesar la acción')
+      return false
     } catch {
       showToast('Error de red al procesar la acción')
+      return false
     } finally {
       setActionLoading(null)
     }
   }
+
+  const closeComplete = useCallback(() => {
+    setCompletingId(null)
+    setParkingAnswer(null)
+    setProofFile(null)
+    setProofUrl(null)
+    setModalError(null)
+  }, [])
 
   const startComplete = (id: number) => {
     setCompletingId(id)
     setParkingAnswer(null)
     setProofFile(null)
     setProofUrl(null)
+    setModalError(null)
   }
 
   const handleComplete = async () => {
     if (!completingId) return
+    if (!parkingAnswer) {
+      setModalError('Indicá si el pasajero quedó en el parqueadero')
+      return
+    }
+    setModalError(null)
     setActionLoading(completingId)
     try {
       let url: string | null = proofUrl
       if (parkingAnswer === 'yes') {
-        if (!proofFile && !proofUrl) {
-          showToast('Debe cargar la foto del parqueadero')
-          return
-        }
-        if (!proofUrl) {
+        if (!url) {
           if (!proofFile) {
-            showToast('Debe cargar la foto del parqueadero')
+            setModalError('Debe cargar la foto del parqueadero')
             return
           }
           setUploadingProof(true)
           const form = new FormData()
           form.append('file', proofFile)
           const up = await fetch('/api/driver/parking-proof/upload', { method: 'POST', body: form })
-          const upData = await up.json()
+          const upData = await up.json().catch(() => ({}))
+          setUploadingProof(false)
           if (!up.ok || !upData.url) {
-            showToast(upData.error || 'Error al subir la foto')
-            setUploadingProof(false)
+            setModalError(upData.error || 'Error al subir la foto')
             return
           }
           url = upData.url
-          setUploadingProof(false)
+          // Keep the uploaded URL so a failed completion does not force the
+          // driver to upload the same photo again.
+          setProofUrl(url)
         }
       }
-      await handleDriverAction(completingId, 'complete', undefined, {
+
+      const completed = await handleDriverAction(completingId, 'complete', undefined, {
         airport_parking: parkingAnswer === 'yes',
         parking_proof_url: url,
       })
-      setCompletingId(null)
-      setParkingAnswer(null)
-      setProofFile(null)
-      setProofUrl(null)
+      if (!completed) {
+        setModalError('No se pudo completar el viaje. Intentá de nuevo.')
+        return
+      }
+      closeComplete()
+    } catch {
+      setUploadingProof(false)
+      setModalError('Error de red al finalizar el viaje')
     } finally {
       setActionLoading(null)
     }
   }
 
+  // Escape closes the completion dialog.
+  useEffect(() => {
+    if (completingId === null) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeComplete()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [completingId, closeComplete])
+
   const filtered = assignments.filter((a) => {
-    if (activeTab === 'pending') return ['pending', 'pending_acceptance', 'offered'].includes(a.status)
-    if (activeTab === 'active') return ['accepted', 'confirmed_to_client', 'en_route', 'in_progress'].includes(a.status)
-    return ['completed', 'cancelled', 'declined', 'expired'].includes(a.status)
+    const tab = assignmentTabOf(a.status)
+    if (tab !== activeTab) return false
+    // Cancelled orders leave stale offers behind: they cannot be accepted.
+    if (tab === 'pending' && isOfferCancelled(a)) return false
+    return true
   })
 
   const counts = {
-    pending: assignments.filter((a) => ['pending', 'pending_acceptance', 'offered'].includes(a.status)).length,
-    active: assignments.filter((a) => ['accepted', 'confirmed_to_client', 'en_route', 'in_progress'].includes(a.status)).length,
-    history: assignments.filter((a) => ['completed', 'cancelled', 'declined', 'expired'].includes(a.status)).length,
+    pending: assignments.filter(a => assignmentTabOf(a.status) === 'pending' && !isOfferCancelled(a)).length,
+    active: assignments.filter(a => assignmentTabOf(a.status) === 'active').length,
+    history: assignments.filter(a => assignmentTabOf(a.status) === 'history').length,
   }
 
   if (loading) {
     return (
-      <div className="admin-page">
-        <div className="admin-empty" style={{ padding: '60px 24px' }}>
-          <div className="admin-skeleton-text long" style={{ height: 32, width: '40%', margin: '0 auto 16px' }} />
-          <div className="admin-skeleton-text short" style={{ height: 20, width: '20%', margin: '0 auto' }} />
-        </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {[0, 1, 2].map(i => (
+          <div key={i} style={{ height: 118, borderRadius: 16, background: SURFACE, border: BORDER, opacity: 0.5 }} />
+        ))}
       </div>
     )
   }
 
+  const completingAssignment = completingId !== null
+    ? assignments.find(a => a.id === completingId) || null
+    : null
+
   return (
-    <div className="admin-page space-y-6">
-      {/* Header */}
-      <section className="admin-section-header">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="admin-page-title">Mis Asignaciones</h1>
-            <p className="admin-section-desc">
-              Gestiona tus asignaciones de viajes: acepta nuevas, avisa cuando estás en camino,
-              recogiste al pasajero o finalizaste el servicio.
-            </p>
-          </div>
-          <div className="admin-flex-between">
-            <button onClick={() => setActiveTab('pending')} className={`admin-tab ${activeTab === 'pending' ? 'active' : ''}`}>
-              Pendientes <span className="admin-badge neutral">{counts.pending}</span>
-            </button>
-            <button onClick={() => setActiveTab('active')} className={`admin-tab ${activeTab === 'active' ? 'active' : ''}`}>
-              Activas <span className="admin-badge neutral">{counts.active}</span>
-            </button>
-            <button onClick={() => setActiveTab('history')} className={`admin-tab ${activeTab === 'history' ? 'active' : ''}`}>
-              Historial <span className="admin-badge neutral">{counts.history}</span>
-            </button>
-          </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, paddingBottom: 48 }}>
+      {/* ── Header ── */}
+      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+        <div>
+          <h1 style={{ fontSize: 22, fontWeight: 700, color: '#fff', margin: 0 }}>Asignaciones</h1>
+          <p style={{ fontSize: 13, color: MUTED, margin: '4px 0 0' }}>
+            Gestiona tus servicios, ofertas y viajes en curso.
+          </p>
         </div>
-      </section>
-
-      {/* Driver Status Bar */}
-      <div className="driver-status-bar admin-mb-4">
-        <div className="driver-status-card">
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="text-[10px] text-[var(--ui-fg-muted)] uppercase tracking-wider">Estado</div>
-              <div className="flex items-center gap-2">
-                <div className={`w-8 h-8 rounded-full flex items-center justify-center ${activeTab === 'pending' ? 'bg-green-100 text-green-600 border border-green-200' : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--ui-fg-muted)]'}`}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: isOnline ? '#10b981' : '#9ca3af', boxShadow: isOnline ? '0 0 10px #10b981' : 'none' }} />
-                  <span style={{ fontSize: '11px', fontWeight: 600, color: isOnline ? '#10b981' : 'var(--ui-fg-muted)' }}>
-                    {isOnline ? 'Disponible' : 'Desconectado'}
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-3">
-                <div>
-                  <div className="text-[10px] text-[var(--ui-fg-muted)] uppercase tracking-wider">Viajes Hoy</div>
-                  <div className="text-xl font-bold text-[var(--ui-fg)]">{filtered.length}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-[var(--ui-fg-muted)] uppercase tracking-wider">Ganancias Hoy</div>
-                  <div className="text-xl font-bold text-[var(--ui-fg)]">$0</div>
-                </div>
-              </div>
-            </div>
-          </div>
+        <div style={{
+          display: 'inline-flex', alignItems: 'center', gap: 8,
+          padding: '8px 14px', borderRadius: 999,
+          background: 'rgba(11, 13, 20, 0.85)', border: `1px solid ${isOnline ? 'rgba(16,185,129,0.5)' : 'rgba(255,255,255,0.12)'}`,
+          color: '#fff', fontSize: 12.5, fontWeight: 600,
+        }}>
+          <span style={{
+            width: 8, height: 8, borderRadius: '50%',
+            background: isOnline ? '#10b981' : '#9ca3af',
+            boxShadow: isOnline ? '0 0 8px #10b981' : 'none',
+          }} />
+          {isOnline ? 'EN LÍNEA' : 'DESCONECTADO'}
         </div>
       </div>
 
-      <div className="admin-grid-3 admin-mb-4">
-        <div className="admin-kpi-card">
-          <div className="admin-kpi-label">Pendientes</div>
-          <div className="admin-kpi-value">{counts.pending}</div>
-          <div className="admin-kpi-sub neutral">por aceptar</div>
+      {!isOnline && (
+        <div style={{
+          padding: '12px 16px', borderRadius: 12,
+          background: 'rgba(250, 204, 21, 0.1)', border: '1px solid rgba(250, 204, 21, 0.35)',
+          color: '#facc15', fontSize: 13,
+        }}>
+          Estás desconectado: no recibes nuevas ofertas. Conéctate desde el mapa para volver a recibir servicios.
         </div>
-        <div className="admin-kpi-card">
-          <div className="admin-kpi-label">Activas</div>
-          <div className="admin-kpi-value">{counts.active}</div>
-          <div className="admin-kpi-sub neutral">en curso</div>
+      )}
+
+      {listError && (
+        <div style={{
+          padding: '10px 16px', borderRadius: 12,
+          background: 'rgba(239, 68, 80, 0.12)', border: '1px solid rgba(239, 68, 80, 0.35)',
+          color: '#f87171', fontSize: 12.5,
+        }}>
+          {listError}
         </div>
-        <div className="admin-kpi-card">
-          <div className="admin-kpi-label">Historial</div>
-          <div className="admin-kpi-value">{counts.history}</div>
-          <div className="admin-kpi-sub neutral">completadas</div>
-        </div>
+      )}
+
+      {/* ── Tabs ── */}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {(['pending', 'active', 'history'] as AssignmentTab[]).map(tab => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            style={{
+              padding: '10px 18px', borderRadius: 12, fontSize: 13, fontWeight: 600,
+              background: activeTab === tab ? 'rgba(212, 168, 75, 0.15)' : 'transparent',
+              color: activeTab === tab ? 'var(--accent-gold)' : 'rgba(255,255,255,0.7)',
+              border: `1px solid ${activeTab === tab ? 'var(--accent-gold)' : 'rgba(255,255,255,0.2)'}`,
+              cursor: 'pointer', transition: 'all 200ms',
+            }}
+          >
+            {TAB_LABELS[tab]}
+            <span style={{ marginLeft: 6, opacity: 0.65 }}>{counts[tab]}</span>
+          </button>
+        ))}
       </div>
 
-      <div className="admin-tabs admin-mb-4">
-        <button className={`admin-tab ${activeTab === 'pending' ? 'active' : ''}`} onClick={() => setActiveTab('pending')}>
-          Pendientes <span className="admin-badge neutral">{counts.pending}</span>
-        </button>
-        <button className={`admin-tab ${activeTab === 'active' ? 'active' : ''}`} onClick={() => setActiveTab('active')}>
-          Activas <span className="admin-badge neutral">{counts.active}</span>
-        </button>
-        <button className={`admin-tab ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
-          Historial <span className="admin-badge neutral">{counts.history}</span>
-        </button>
-      </div>
+      {/* ── List ── */}
+      {filtered.length === 0 ? (
+        <div style={{
+          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+          padding: '48px 20px', textAlign: 'center', color: 'rgba(255,255,255,0.6)',
+          background: SURFACE, border: BORDER, borderRadius: 16,
+        }}>
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" style={{ marginBottom: 12, opacity: 0.5 }}>
+            <rect x="1" y="3" width="15" height="13" rx="2" /><polygon points="16 8 20 8 23 11 23 16 16 16 16 8" />
+            <circle cx="5.5" cy="18.5" r="2.5" /><circle cx="18.5" cy="18.5" r="2.5" />
+          </svg>
+          <p style={{ fontSize: 14, margin: 0, color: '#f0f2f5' }}>
+            No hay {TAB_LABELS[activeTab].toLowerCase()} por ahora
+          </p>
+          <p style={{ fontSize: 12.5, margin: '6px 0 0' }}>
+            {activeTab === 'pending'
+              ? 'Cuando llegue una nueva oferta, aparecerá aquí.'
+              : activeTab === 'active'
+                ? 'Tus viajes aceptados y en curso se mostrarán aquí.'
+                : 'Tus viajes finalizados aparecerán aquí.'}
+          </p>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {filtered.map(a => {
+            const status = STATUS_STYLES[a.status] || { label: a.status, bg: 'rgba(100,100,100,0.12)', fg: MUTED }
+            const canAccept = PENDING_ASSIGNMENT_STATUSES.includes(a.status) && !isOfferCancelled(a)
+            const canAdvance = ACTIVE_ASSIGNMENT_STATUSES.includes(a.status)
 
-      <section className="admin-card">
-        <div className="admin-card-body">
-          {filtered.length === 0 ? (
-            <div className="admin-empty" style={{ padding: '48px 24px' }}>
-              <div className="admin-empty-icon">
-                <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" opacity="0.3"><rect x="1" y="3" width="15" height="13" rx="2"/><line x1="16" y1="8" x2="20" y2="8"/><circle cx="5.5" cy="18.5" r="2.5" /><circle cx="18.5" cy="18.5" r="2.5" /></svg>
-              </div>
-              <h3>{activeTab === 'pending' ? 'No hay asignaciones pendientes' : activeTab === 'active' ? 'No tienes viajes activos' : 'Sin historial de viajes'}</h3>
-              <p style={{ color: 'var(--ui-fg-muted)', fontSize: 13 }}>
-                {activeTab === 'pending'
-                  ? 'Cuando llegue una nueva asignación, aparecerá aquí para que la aceptes o rechaces.'
-                  : activeTab === 'active'
-                    ? 'Tus viajes aceptados y en curso se mostrarán aquí.'
-                    : 'Tus viajes finalizados aparecerán aquí.'}
-              </p>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {filtered.map((a) => {
-                const status = STATUS_STYLES[a.status] || { label: a.status, bg: 'rgba(100,100,100,0.12)', fg: 'var(--ui-fg-secondary)', border: 'rgba(100,100,100,0.25)' }
-                const canAccept = ['pending', 'pending_acceptance', 'offered'].includes(a.status)
-                const isAccepted = ['accepted', 'confirmed_to_client'].includes(a.status)
-                const isEnRoute = ['en_route', 'in_progress'].includes(a.status)
-                const isCompleted = ['completed', 'confirmed_to_client'].includes(a.status)
-
-                return (
-                  <div key={a.id} className="assignment-card">
-                    <div className="assignment-header">
-                      <div className="driver-info">
-                        <div className="driver-avatar">
-                          <div className="driver-avatar-placeholder">
-                            {a.customer_name?.charAt(0) || 'C'}
-                          </div>
-                          <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--fg-secondary)' }}>
-                            {a.customer_name || 'Cliente'}
-                          </span>
-                        </div>
-                        <div className="trip-info">
-                          <div className="trip-badge" style={{ background: status.bg, color: status.fg }}>
-                            {status.label}
-                          </div>
-                          <div className="trip-reference">
-                            {a.order_number || `#${a.id}`}
-                          </div>
-                        </div>
-                        <div className="driver-actions">
-                          {!canAccept && ['accepted', 'confirmed_to_client'].includes(a.status) && (
-                            <div className="trip-status-badge accepted">
-                              Aceptada
-                            </div>
-                          )}
-                          {!canAccept && a.status === 'en_route' && (
-                            <div className="trip-status-badge en-route">
-                              En camino
-                            </div>
-                          )}
-                          {!canAccept && ['accepted', 'confirmed_to_client', 'en_route', 'in_progress'].includes(a.status) && (
-                            <div className="trip-status-badge picking-up">
-                              Recogiendo
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <div className="trip-details">
-                        <div className="detail-row">
-                          <span className="detail-label">Cliente</span>
-                          <span>{a.customer_name || '—'}</span>
-                        </div>
-                        <div className="detail-row">
-                          <span className="detail-label">Teléfono</span>
-                          <span>{a.customer_phone || '—'}</span>
-                        </div>
-                        <div className="detail-row">
-                          <span className="detail-label">Paquete</span>
-                          <span>{a.package_name || '—'}</span>
-                        </div>
-                        <div className="detail-row">
-                          <span className="detail-label">Vuelo</span>
-                          <span style={{ fontFamily: 'var(--ui-font-mono)', fontSize: 11 }}>{a.airline || ''} {a.flight_number || '—'}</span>
-                        </div>
-                        <div className="detail-row">
-                          <span className="detail-label">Llegada</span>
-                          <span>{a.arrival_date || ''} {a.arrival_time || ''}</span>
-                        </div>
-                        <div className="detail-row">
-                          <span className="detail-label">Destino</span>
-                          <span>{a.destination_address || '—'}</span>
-                        </div>
-                      </div>
-                      <div className="trip-actions">
-                        {canAccept && (
-                          <>
-                            <button
-                              onClick={() => handleDriverAction(a.id, 'accept')}
-                              disabled={actionLoading === a.id}
-                              className="btn-accept"
-                            >
-                              {actionLoading === a.id ? 'Procesando...' : 'Aceptar'}
-                            </button>
-                            <button
-                              onClick={() => handleDriverAction(a.id, 'decline')}
-                              disabled={actionLoading === a.id}
-                              className="btn-decline"
-                            >
-                              {actionLoading === a.id ? 'Procesando...' : 'Rechazar'}
-                            </button>
-                          </>
-                        )}
-                        {!canAccept && a.status === 'accepted' && (
-                          <button
-                            onClick={() => handleDriverAction(a.id, 'en_route')}
-                            disabled={actionLoading === a.id}
-                            className="btn-en-route"
-                          >
-                            {actionLoading === a.id ? 'Procesando...' : 'En camino'}
-                          </button>
-                        )}
-                        {!canAccept && a.status === 'en_route' && (
-                          <button
-                            onClick={() => handleDriverAction(a.id, 'pickedup')}
-                            disabled={actionLoading === a.id}
-                            className="btn-pickedup"
-                          >
-                            {actionLoading === a.id ? 'Procesando...' : 'Recogí pasajero'}
-                          </button>
-                        )}
-                        {!canAccept && ['accepted', 'confirmed_to_client', 'en_route', 'in_progress'].includes(a.status) && (
-                          <button
-                            onClick={() => startComplete(a.id)}
-                            disabled={actionLoading === a.id}
-                            className="btn-complete"
-                          >
-                            {actionLoading === a.id ? 'Finalizando...' : 'Finalizar viaje'}
-                          </button>
-                        )}
-                      </div>
+            return (
+              <article
+                key={a.id}
+                style={{
+                  background: SURFACE, border: BORDER, borderRadius: 16, padding: 18,
+                  display: 'flex', flexDirection: 'column', gap: 14,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span style={{
+                        fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.6,
+                        padding: '4px 10px', borderRadius: 999,
+                        background: status.bg, color: status.fg,
+                      }}>
+                        {status.label}
+                      </span>
+                      <span style={{ fontSize: 12, color: MUTED }}>{a.order_number || `#${a.id}`}</span>
+                      {a.booking_reference && (
+                        <span style={{ fontSize: 12, color: '#646880' }}>· {a.booking_reference}</span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 16, fontWeight: 700, color: '#fff', marginTop: 8 }}>
+                      {a.customer_name || 'Pasajero'}
+                    </div>
+                    <div style={{ fontSize: 12.5, color: MUTED, marginTop: 2 }}>
+                      {a.package_name || 'Servicio'} · {a.airline} {a.flight_number}
                     </div>
                   </div>
-                )
-              })}
-            </div>
-          )}
+                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                    <div style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: 0.6, color: '#646880' }}>Llegada</div>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: '#f0f2f5', marginTop: 2 }}>
+                      {a.arrival_date || '—'} {a.arrival_time || ''}
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{
+                  display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 14,
+                  padding: '14px 0', borderTop: '1px solid rgba(255,255,255,0.07)', borderBottom: '1px solid rgba(255,255,255,0.07)',
+                }}>
+                  <Detail label="Teléfono" value={a.customer_phone} />
+                  <Detail label="Vuelo" value={[a.airline, a.flight_number].filter(Boolean).join(' ') || null} />
+                  <Detail label="Destino" value={a.destination_address} />
+                  <Detail label="Recogida" value={[a.pickup_date, a.pickup_time].filter(Boolean).join(' ') || null} />
+                </div>
+
+                {a.observations && (
+                  <p style={{ margin: 0, fontSize: 12.5, color: '#cbd5e1' }}>📝 {a.observations}</p>
+                )}
+
+                <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                  {canAccept && (
+                    <>
+                      <button
+                        onClick={() => handleDriverAction(a.id, 'accept')}
+                        disabled={actionLoading === a.id}
+                        style={{
+                          padding: '10px 20px', borderRadius: 12, border: 'none',
+                          background: '#10b981', color: '#0b0d14', fontWeight: 700, fontSize: 13,
+                          cursor: 'pointer', opacity: actionLoading === a.id ? 0.6 : 1,
+                        }}
+                      >
+                        {actionLoading === a.id ? 'Procesando…' : 'Aceptar'}
+                      </button>
+                      <button
+                        onClick={() => handleDriverAction(a.id, 'decline')}
+                        disabled={actionLoading === a.id}
+                        style={{
+                          padding: '10px 20px', borderRadius: 12,
+                          border: '1px solid rgba(239,68,80,0.5)', background: 'rgba(239,68,80,0.12)',
+                          color: '#ef4450', fontWeight: 600, fontSize: 13, cursor: 'pointer',
+                        }}
+                      >
+                        Rechazar
+                      </button>
+                    </>
+                  )}
+
+                  {a.status === 'accepted' && (
+                    <button
+                      onClick={() => handleDriverAction(a.id, 'en_route')}
+                      disabled={actionLoading === a.id}
+                      style={{
+                        padding: '10px 20px', borderRadius: 12, border: 'none',
+                        background: '#3b82f6', color: '#fff', fontWeight: 700, fontSize: 13,
+                        cursor: 'pointer', opacity: actionLoading === a.id ? 0.6 : 1,
+                      }}
+                    >
+                      {actionLoading === a.id ? 'Procesando…' : 'En camino'}
+                    </button>
+                  )}
+
+                  {a.status === 'en_route' && (
+                    <button
+                      onClick={() => handleDriverAction(a.id, 'pickedup')}
+                      disabled={actionLoading === a.id}
+                      style={{
+                        padding: '10px 20px', borderRadius: 12, border: 'none',
+                        background: '#3b82f6', color: '#fff', fontWeight: 700, fontSize: 13,
+                        cursor: 'pointer', opacity: actionLoading === a.id ? 0.6 : 1,
+                      }}
+                    >
+                      {actionLoading === a.id ? 'Procesando…' : 'Recogí pasajero'}
+                    </button>
+                  )}
+
+                  {canAdvance && (
+                    <button
+                      onClick={() => startComplete(a.id)}
+                      disabled={actionLoading === a.id}
+                      style={{
+                        padding: '10px 20px', borderRadius: 12, border: 'none',
+                        background: 'var(--accent-gold)', color: '#0b0d14', fontWeight: 700, fontSize: 13,
+                        cursor: 'pointer', opacity: actionLoading === a.id ? 0.6 : 1,
+                      }}
+                    >
+                      {actionLoading === a.id ? 'Finalizando…' : 'Finalizar viaje'}
+                    </button>
+                  )}
+                </div>
+              </article>
+            )
+          })}
         </div>
-      </section>
+      )}
+
+      {/* ── MODAL: cierre de viaje ── */}
+      {completingId !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Finalizar viaje"
+          onClick={(e) => { if (e.target === e.currentTarget) closeComplete() }}
+          style={{
+            position: 'fixed', inset: 0, zIndex: 250,
+            background: 'rgba(5, 6, 10, 0.72)', backdropFilter: 'blur(6px)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
+          }}
+        >
+          <div style={{
+            width: '100%', maxWidth: 480, background: '#111318',
+            border: '1px solid rgba(255,255,255,0.12)', borderRadius: 18,
+            boxShadow: '0 24px 60px rgba(0,0,0,0.6)', color: '#f0f2f5', overflow: 'hidden',
+          }}>
+            <div style={{ padding: '20px 22px 0' }}>
+              <h2 id="complete-trip-title" style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>Finalizar viaje</h2>
+              <p style={{ fontSize: 13, color: MUTED, margin: '6px 0 0', lineHeight: 1.5 }}>
+                {completingAssignment?.customer_name || 'Pasajero'}
+                {completingAssignment?.destination_address ? ` · ${completingAssignment.destination_address}` : ''}
+              </p>
+            </div>
+
+            <div style={{ padding: '18px 22px 0' }}>
+              <p style={{ fontSize: 13.5, fontWeight: 600, margin: '0 0 10px' }}>
+                ¿El pasajero quedó en el parqueadero del aeropuerto?
+              </p>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  onClick={() => { setParkingAnswer('yes'); setModalError(null) }}
+                  aria-pressed={parkingAnswer === 'yes'}
+                  style={{
+                    flex: '1 1 180px', padding: '12px 16px', borderRadius: 12,
+                    border: `1px solid ${parkingAnswer === 'yes' ? '#10b981' : 'rgba(255,255,255,0.18)'}`,
+                    background: parkingAnswer === 'yes' ? 'rgba(16,185,129,0.15)' : 'transparent',
+                    color: parkingAnswer === 'yes' ? '#4ade80' : '#f0f2f5',
+                    fontWeight: 600, fontSize: 13, cursor: 'pointer',
+                  }}
+                >
+                  Sí, quedó en el parqueadero
+                </button>
+                <button
+                  onClick={() => { setParkingAnswer('no'); setModalError(null) }}
+                  aria-pressed={parkingAnswer === 'no'}
+                  style={{
+                    flex: '1 1 180px', padding: '12px 16px', borderRadius: 12,
+                    border: `1px solid ${parkingAnswer === 'no' ? '#10b981' : 'rgba(255,255,255,0.18)'}`,
+                    background: parkingAnswer === 'no' ? 'rgba(16,185,129,0.15)' : 'transparent',
+                    color: parkingAnswer === 'no' ? '#4ade80' : '#f0f2f5',
+                    fontWeight: 600, fontSize: 13, cursor: 'pointer',
+                  }}
+                >
+                  No, lo dejé en el destino
+                </button>
+              </div>
+
+              {parkingAnswer === 'yes' && (
+                <div style={{ marginTop: 16 }}>
+                  <label
+                    htmlFor="parking-proof"
+                    style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+                      padding: '14px 16px', borderRadius: 12, cursor: 'pointer',
+                      border: '1px dashed rgba(255,255,255,0.25)', background: 'rgba(255,255,255,0.03)',
+                      color: proofFile ? '#4ade80' : MUTED, fontSize: 13, fontWeight: 600,
+                    }}
+                  >
+                    📷 {proofFile ? proofFile.name : 'Seleccionar foto del parqueadero'}
+                  </label>
+                  <input
+                    id="parking-proof"
+                    aria-label="Foto del parqueadero"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null
+                      setProofFile(file)
+                      setProofUrl(null)
+                      setModalError(null)
+                    }}
+                    style={{ display: 'none' }}
+                  />
+                  <p style={{ fontSize: 11.5, color: '#646880', margin: '8px 0 0' }}>
+                    La foto es obligatoria para acreditar que el pasajero quedó en el parqueadero.
+                  </p>
+                </div>
+              )}
+
+              {modalError && (
+                <div
+                  role="alert"
+                  style={{
+                    marginTop: 14, padding: '10px 14px', borderRadius: 10,
+                    background: 'rgba(239,68,80,0.12)', border: '1px solid rgba(239,68,80,0.35)',
+                    color: '#f87171', fontSize: 12.5,
+                  }}
+                >
+                  {modalError}
+                </div>
+              )}
+            </div>
+
+            <div style={{
+              display: 'flex', gap: 10, justifyContent: 'flex-end', padding: '20px 22px 22px',
+            }}>
+              <button
+                onClick={closeComplete}
+                disabled={uploadingProof}
+                style={{
+                  padding: '11px 18px', borderRadius: 12, border: '1px solid rgba(255,255,255,0.18)',
+                  background: 'transparent', color: '#f0f2f5', fontWeight: 600, fontSize: 13,
+                  cursor: uploadingProof ? 'not-allowed' : 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={handleComplete}
+                disabled={uploadingProof || actionLoading === completingId}
+                style={{
+                  padding: '11px 18px', borderRadius: 12, border: 'none',
+                  background: uploadingProof || actionLoading === completingId ? '#282b38' : 'var(--accent-gold)',
+                  color: uploadingProof || actionLoading === completingId ? '#9ca0b0' : '#0b0d14',
+                  fontWeight: 700, fontSize: 13,
+                  cursor: uploadingProof || actionLoading === completingId ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {uploadingProof ? 'Subiendo foto…' : actionLoading === completingId ? 'Finalizando…' : 'Confirmar finalización'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

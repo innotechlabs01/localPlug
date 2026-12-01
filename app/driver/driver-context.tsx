@@ -6,8 +6,10 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
+import { ONLINE_DRIVER_STATUSES } from './driver-status'
 
 export interface DriverProfile {
   id: number
@@ -36,13 +38,17 @@ export interface DriverProfile {
  * `inactive`) means the driver must not receive requests or assignments.
  * Mirrors the filter used by `/api/drivers/available` and the admin dispatch.
  */
-export const ONLINE_DRIVER_STATUSES = ['available', 'active', 'on_route', 'busy']
+export { ONLINE_DRIVER_STATUSES } from './driver-status'
 
 interface DriverContextValue {
   driver: DriverProfile | null
   loading: boolean
   error: string | null
   isOnline: boolean
+  /** Live driver position, shared by every page of the portal. */
+  coords: { lat: number; lng: number } | null
+  /** Human readable GPS state (active / no signal / unavailable). */
+  gpsStatus: string
   /** Re-reads the driver profile from the API (single source of truth). */
   refresh: () => Promise<DriverProfile | null>
   /** Applies a status locally after a successful mutation (no extra fetch). */
@@ -67,11 +73,20 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
   const [driver, setDriver] = useState<DriverProfile | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null)
+  const [gpsStatus, setGpsStatus] = useState('')
+  const watchActiveRef = useRef(false)
 
   const refresh = useCallback(async () => {
     try {
       const res = await fetch('/api/driver/ensure', { cache: 'no-store' })
       const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        // Keep the previous profile: dropping it would blank the portal on a
+        // transient 500 or a rate-limited request.
+        setError(data?.error || `HTTP ${res.status}`)
+        return null
+      }
       if (data?.error) {
         setError(String(data.error))
         setDriver(null)
@@ -82,7 +97,6 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
       return (data?.driver ?? null) as DriverProfile | null
     } catch {
       setError('Failed to load profile')
-      setDriver(null)
       return null
     } finally {
       setLoading(false)
@@ -97,16 +111,84 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
     setDriver(prev => (prev ? { ...prev, status } : prev))
   }, [])
 
+  const isOnline = Boolean(driver && ONLINE_DRIVER_STATUSES.includes(driver.status))
+
+  /**
+   * Live GPS lives in the portal provider (not in the dashboard page) so the
+   * watch survives navigation between /driver, /driver/assignments and the
+   * rest of the portal while the driver stays on shift.
+   */
+  useEffect(() => {
+    if (!isOnline) {
+      if (watchActiveRef.current) {
+        watchActiveRef.current = false
+        // Stop sharing the location when the driver explicitly disconnects.
+        fetch('/api/driver/location', { method: 'DELETE' }).catch(() => {})
+      }
+      setCoords(null)
+      setGpsStatus('')
+      return
+    }
+
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setGpsStatus('GPS no disponible')
+      return
+    }
+
+    let lastSentAt = 0
+    // Aborting in-flight uploads prevents a position POST from landing after
+    // the DELETE and re-creating a ghost driver on the admin map.
+    const controller = new AbortController()
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const { latitude, longitude, heading, speed, accuracy } = pos.coords
+        setCoords({ lat: latitude, lng: longitude })
+        setGpsStatus('GPS activo')
+
+        const now = Date.now()
+        if (now - lastSentAt < 15000) return
+        lastSentAt = now
+        fetch('/api/driver/location', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lat: latitude, lng: longitude, heading, speed, accuracy }),
+          signal: controller.signal,
+        })
+          .then(res => {
+            if (res.status === 401) setGpsStatus('Sesión expirada')
+          })
+          .catch(() => { /* aborted or transient: the next fix retries */ })
+      },
+      (err) => {
+        setGpsStatus(
+          err && (err as GeolocationPositionError).code === (err as GeolocationPositionError).PERMISSION_DENIED
+            ? 'Permiso de ubicación denegado'
+            : 'Sin señal GPS',
+        )
+      },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 },
+    )
+    watchActiveRef.current = true
+
+    return () => {
+      controller.abort()
+      navigator.geolocation.clearWatch(watchId)
+    }
+  }, [isOnline])
+
   const value = useMemo<DriverContextValue>(
     () => ({
       driver,
       loading,
       error,
-      isOnline: Boolean(driver && ONLINE_DRIVER_STATUSES.includes(driver.status)),
+      isOnline,
+      coords,
+      gpsStatus,
       refresh,
       setStatus,
     }),
-    [driver, loading, error, refresh, setStatus],
+    [driver, loading, error, isOnline, coords, gpsStatus, refresh, setStatus],
   )
 
   return <DriverContext.Provider value={value}>{children}</DriverContext.Provider>

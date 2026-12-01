@@ -23,6 +23,9 @@ describe('Security Headers Configuration', () => {
     expect(headersMap.get('x-frame-options')).toBe('DENY')
     expect(headersMap.get('x-content-type-options')).toBe('nosniff')
     expect(headersMap.get('referrer-policy')).toBe('strict-origin-when-cross-origin')
-    expect(headersMap.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=()')
+    // geolocation is allowed for our own origin because the driver portal
+    // needs it and Permissions-Policy is document scoped: a per-path override
+    // is lost on client-side navigation into /driver.
+    expect(headersMap.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=(self)')
   })
 })
