@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DriverProvider, DriverShellProvider } from '../driver-context'
 import DriverPage from '../page'
-import { ToastProvider } from '@/lib/admin/toast-context'
+import { ToastProvider, useToast } from '@/lib/admin/toast-context'
 
 vi.mock('leaflet', () => {
   const marker = {
@@ -28,7 +28,29 @@ vi.mock('leaflet', () => {
   }
 })
 
-const BASE_DRIVER = {
+interface DriverFixture {
+  id: number
+  name: string
+  phone: string | null
+  email: string | null
+  vehicle: string
+  plate: string
+  category: string
+  status: string
+  rating: number
+  languages: string | null
+  experience_level: string | null
+  photo_url: string | null
+  commission_rate: number | null
+  profile_complete: number
+  license_number: string | null
+  license_expiry: string | null
+  bank_account: string | null
+  city: string | null
+  vip_compatible: number
+}
+
+const BASE_DRIVER: DriverFixture = {
   id: 7,
   name: 'Ana Torres',
   phone: null,
@@ -50,13 +72,23 @@ const BASE_DRIVER = {
   vip_compatible: 0,
 }
 
-function jsonResponse(body: unknown) {
+function jsonResponse(body: unknown, init?: { ok?: boolean; status?: number }) {
   return {
-    ok: true,
-    status: 200,
+    ok: init?.ok ?? true,
+    status: init?.status ?? 200,
     json: async () => body,
     text: async () => JSON.stringify(body),
   } as unknown as Response
+}
+
+/** Renders the toast messages so assertions can target user-visible feedback. */
+function ToastProbe() {
+  const { toasts } = useToast()
+  return (
+    <div data-testid="toasts">
+      {toasts.map(t => <span key={t.id}>{t.message}</span>)}
+    </div>
+  )
 }
 
 function renderDashboard() {
@@ -64,6 +96,7 @@ function renderDashboard() {
     <DriverProvider>
       <DriverShellProvider>
         <ToastProvider>
+          <ToastProbe />
           <DriverPage />
         </ToastProvider>
       </DriverShellProvider>
@@ -71,13 +104,64 @@ function renderDashboard() {
   )
 }
 
+const ACTIVE_TRIP = {
+  id: 9,
+  order_id: 4,
+  driver_id: 7,
+  status: 'in_progress',
+  vehicle_type: 'standard',
+  pickup_date: '2026-12-01',
+  pickup_time: '10:30',
+  observations: null,
+  created_at: '2026-11-30T10:00:00Z',
+  order_number: 'ORD-004',
+  booking_reference: 'BK-9',
+  customer_name: 'Luis Pérez',
+  customer_phone: '+57 300 000 0000',
+  customer_email: 'luis@example.com',
+  package_name: 'Premium SUV',
+  flight_number: 'AV123',
+  arrival_date: '2026-12-01',
+  arrival_time: '09:45',
+  destination_address: 'Hotelcentration, Medellín',
+  airline: 'Avianca',
+  order_status: 'confirmed',
+  order_dispatch_status: 'in_progress',
+}
+
+const PENDING_OFFER = {
+  ...ACTIVE_TRIP,
+  id: 10,
+  order_id: 5,
+  status: 'offered',
+  customer_name: 'María Gómez',
+  order_number: 'ORD-005',
+  booking_reference: 'BK-10',
+}
+
 describe('driver dashboard', () => {
   let fetchMock: ReturnType<typeof vi.fn>
-  let currentDriver: typeof BASE_DRIVER
+  let currentDriver: DriverFixture
+  let assignmentsResponse: { assignments: unknown[] } | null
+  let assignmentsFailAfterFirst: boolean
+  let listCallCount: number
+  let panicOk: boolean
+  let watchPosition: ReturnType<typeof vi.fn>
+  let clearWatch: ReturnType<typeof vi.fn>
 
   beforeEach(() => {
     currentDriver = { ...BASE_DRIVER }
-    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    assignmentsResponse = { assignments: [] }
+    assignmentsFailAfterFirst = false
+    listCallCount = 0
+    panicOk = true
+    watchPosition = vi.fn(() => 42)
+    clearWatch = vi.fn()
+    Object.defineProperty(navigator, 'geolocation', {
+      value: { watchPosition, clearWatch },
+      configurable: true,
+    })
+    fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string'
         ? input
         : input instanceof URL
@@ -93,9 +177,25 @@ describe('driver dashboard', () => {
           },
         })
       }
-      if (url.includes('/api/driver/my-assignments')) return jsonResponse({ assignments: [] })
+      if (url.includes('/api/driver/my-assignments')) {
+        listCallCount += 1
+        if (assignmentsFailAfterFirst && listCallCount > 1) {
+          return jsonResponse({ error: 'rate limited' }, { ok: false, status: 429 })
+        }
+        return jsonResponse(assignmentsResponse)
+      }
       if (url.includes('/api/realtime/events')) return jsonResponse({ events: [], cursor: 0 })
-      if (url.includes('/api/driver/status')) return jsonResponse({ success: true, status: 'available' })
+      if (url.includes('/api/driver/panic')) {
+        return jsonResponse(
+          panicOk ? { success: true } : { error: 'boom' },
+          panicOk ? undefined : { ok: false, status: 500 },
+        )
+      }
+      if (url.includes('/api/driver/status')) {
+        // The route echoes the applied status.
+        const body = init?.body ? JSON.parse(String(init.body)) : {}
+        return jsonResponse({ success: true, status: body.status })
+      }
       return jsonResponse({})
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -176,6 +276,78 @@ describe('driver dashboard', () => {
     await screen.findByLabelText('Mapa del conductor')
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Pendientes/ })).toBeInTheDocument()
+    })
+  })
+
+  it('watches the GPS while connected and clears the watch when the driver stops', async () => {
+    currentDriver = { ...BASE_DRIVER, status: 'available' }
+    const user = userEvent.setup()
+    renderDashboard()
+
+    await waitFor(() => {
+      expect(watchPosition).toHaveBeenCalled()
+    })
+
+    await user.click(await screen.findByRole('button', { name: /STOP/ }))
+    await user.click(screen.getByRole('button', { name: 'Sí, desconectarme' }))
+
+    await waitFor(() => {
+      expect(clearWatch).toHaveBeenCalledWith(42)
+    })
+    const deleteCall = fetchMock.mock.calls.find(([input, init]) =>
+      String(input instanceof Request ? input.url : input).includes('/api/driver/location') &&
+      (init as RequestInit | undefined)?.method === 'DELETE',
+    )
+    expect(deleteCall).toBeDefined()
+  })
+
+  it('keeps the assignments list when a refresh fails', async () => {
+    currentDriver = { ...BASE_DRIVER, status: 'available' }
+    assignmentsResponse = { assignments: [PENDING_OFFER] }
+    assignmentsFailAfterFirst = true
+
+    const user = userEvent.setup()
+    renderDashboard()
+
+    await user.click(await screen.findByRole('button', { name: /Aceptar Servicio/i }))
+
+    // The follow-up refresh fails: the offer must survive instead of
+    // vanishing from the bottom sheet.
+    await waitFor(() => {
+      expect(listCallCount).toBeGreaterThan(1)
+    })
+    expect(screen.getByRole('button', { name: /Aceptar Servicio/i })).toBeInTheDocument()
+  })
+
+  it('allows the driver to disconnect even when the license is expired', async () => {
+    currentDriver = { ...BASE_DRIVER, status: 'available', license_expiry: '2020-01-01' }
+    renderDashboard()
+
+    await screen.findByLabelText('Mapa del conductor')
+    expect(screen.getByRole('button', { name: /STOP/ })).not.toBeDisabled()
+  })
+
+  it('blocks connecting when the license is expired', async () => {
+    currentDriver = { ...BASE_DRIVER, license_expiry: '2020-01-01' }
+    renderDashboard()
+
+    await screen.findByLabelText('Mapa del conductor')
+    expect(screen.getByRole('button', { name: /INICIAR/ })).toBeDisabled()
+  })
+
+  it('warns the driver when the SOS request fails', async () => {
+    currentDriver = { ...BASE_DRIVER, status: 'available' }
+    assignmentsResponse = { assignments: [ACTIVE_TRIP] }
+    panicOk = false
+    const user = userEvent.setup()
+    renderDashboard()
+
+    const panicButton = await screen.findByRole('button', { name: /PÁNICO/i })
+    await user.click(panicButton)
+    await user.click(screen.getByRole('button', { name: /CONFIRMAR SOS/i }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('toasts')).toHaveTextContent(/No se pudo enviar la alerta SOS/i)
     })
   })
 })

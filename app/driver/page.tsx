@@ -1,10 +1,17 @@
 'use client'
 
 import { useState, useEffect, useCallback, useMemo } from 'react'
+import Link from 'next/link'
 import { useEventStream } from '@/lib/use-event-stream'
 import { useToast } from '@/lib/admin/toast-context'
 import DriverMap from '@/app/components/ui/driver-map'
 import { useDriverContext, useDriverShell } from './driver-context'
+import {
+  ACTIVE_ASSIGNMENT_STATUSES,
+  HISTORY_ASSIGNMENT_STATUSES,
+  isOfferCancelled,
+  isPendingOffer,
+} from './driver-status'
 
 interface DriverStats {
   total: number
@@ -59,20 +66,11 @@ const STATUS_STYLES: Record<string, { label: string; bg: string; fg: string; bor
   declined: { label: 'Rechazado', bg: 'rgba(239, 68, 80, 0.15)', fg: '#ef4444', border: 'rgba(239, 68, 80, 0.25)' },
 }
 
-const ACTIVE_STATUSES = ['accepted', 'confirmed', 'confirmed_to_client', 'en_route', 'in_progress']
-const HISTORY_STATUSES = ['declined', 'completed', 'cancelled', 'expired']
-
-function isOfferCancelled(a: Assignment): boolean {
-  return ['cancelled', 'completed'].includes(a.order_status || '') ||
-    ['cancelled', 'completed'].includes(a.order_dispatch_status || '')
-}
-
-function isPendingOffer(a: Assignment): boolean {
-  return ['pending_acceptance', 'offered'].includes(a.status) && !isOfferCancelled(a)
-}
+const ACTIVE_STATUSES = ACTIVE_ASSIGNMENT_STATUSES
+const HISTORY_STATUSES = HISTORY_ASSIGNMENT_STATUSES
 
 export default function DriverPage() {
-  const { driver, loading, error, isOnline, refresh, setStatus } = useDriverContext()
+  const { driver, loading, error, isOnline, coords, gpsStatus, refresh, setStatus } = useDriverContext()
   const { openSidebar } = useDriverShell()
   const { showToast } = useToast()
 
@@ -83,8 +81,6 @@ export default function DriverPage() {
   const [actionLoading, setActionLoading] = useState<number | null>(null)
   const [editMode, setEditMode] = useState(false)
   const [togglingOnline, setTogglingOnline] = useState(false)
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null)
-  const [gpsStatus, setGpsStatus] = useState<string>('')
   const [panicConfirm, setPanicConfirm] = useState(false)
   const [panicSent, setPanicSent] = useState(false)
   const [confirmingOnline, setConfirmingOnline] = useState(false)
@@ -95,7 +91,6 @@ export default function DriverPage() {
     city: '', languages: 'Spanish', experience_level: 'Standard',
     license_number: '', license_expiry: '', bank_account: '',
     vip_compatible: false, photo_url: '',
-    emergency_contact: '', emergency_phone: '',
   })
 
   // Keep the editable copy of the profile in sync with the shared context.
@@ -108,7 +103,7 @@ export default function DriverPage() {
       experience_level: driver.experience_level || 'Standard',
       license_number: driver.license_number || '', license_expiry: driver.license_expiry || '',
       bank_account: driver.bank_account || '', vip_compatible: !!driver.vip_compatible,
-      photo_url: driver.photo_url || '', emergency_contact: '', emergency_phone: '',
+      photo_url: driver.photo_url || '',
     })
   }, [driver?.id, driver?.profile_complete])
 
@@ -124,8 +119,11 @@ export default function DriverPage() {
     if (!driver) return
     try {
       const res = await fetch(`/api/driver/my-assignments?driverId=${driver.id}`)
+      // A failed request must not wipe the active trip or the pending offer:
+      // keep the last known list and let the next poll recover.
+      if (!res.ok) return
       const data = await res.json()
-      setAssignments(data.assignments || [])
+      if (Array.isArray(data.assignments)) setAssignments(data.assignments)
     } catch { /* non-critical */ }
   }, [driver?.id])
 
@@ -143,12 +141,17 @@ export default function DriverPage() {
   }, [driver?.profile_complete, fetchAssignments])
 
   useEventStream({
+    // Both families are emitted by the API: `/api/assignments/[id]/accept`
+    // emits `assignments.*` and the driver action route emits `driver.*`.
     'driver.assignment_offered': () => { fetchAssignments() },
     'assignments.accepted': () => { fetchAssignments() },
     'assignments.declined': () => { fetchAssignments() },
+    'driver.assignment_accepted': () => { fetchAssignments() },
+    'driver.assignment_declined': () => { fetchAssignments() },
     'driver.en_route': () => { fetchAssignments() },
     'trip.pickedup': () => { fetchAssignments() },
     'driver.trip_completed': () => { fetchAssignments() },
+    'driver.trip_cancelled': () => { fetchAssignments() },
   }, { pollMs: 20000 })
 
   const pendingOffer = useMemo(
@@ -160,37 +163,15 @@ export default function DriverPage() {
     [assignments],
   )
 
-  // Live GPS: the watch starts only while the driver is on shift and stops as
-  // soon as the driver disconnects.
+  // A new trip re-arms the SOS button: the previous alert must not leave it
+  // disabled for the rest of the session.
   useEffect(() => {
-    if (!isOnline) return
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-      setGpsStatus('GPS no disponible')
-      return
-    }
+    setPanicSent(false)
+    setPanicConfirm(false)
+  }, [activeTrip?.id])
 
-    let lastSentAt = 0
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        const { latitude, longitude, heading, speed, accuracy } = pos.coords
-        setCoords({ lat: latitude, lng: longitude })
-        setGpsStatus('GPS activo')
-
-        const now = Date.now()
-        if (now - lastSentAt < 15000) return
-        lastSentAt = now
-        fetch('/api/driver/location', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ lat: latitude, lng: longitude, heading, speed, accuracy }),
-        }).catch(() => {})
-      },
-      () => setGpsStatus('Sin señal GPS'),
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 },
-    )
-
-    return () => navigator.geolocation.clearWatch(watchId)
-  }, [isOnline])
+  // Live GPS runs in the portal provider (driver-context) so it survives
+  // navigation to /driver/assignments while the driver stays on shift.
 
   // Geocode the active trip destination so the map can show the drop-off pin.
   useEffect(() => {
@@ -201,7 +182,7 @@ export default function DriverPage() {
     }
     let cancelled = false
     fetch(`/api/geocode?q=${encodeURIComponent(address)}`)
-      .then(r => r.json())
+      .then(r => (r.ok ? r.json() : null))
       .then(data => {
         if (cancelled) return
         const first = Array.isArray(data) ? data[0] : null
@@ -217,7 +198,7 @@ export default function DriverPage() {
         }
         setDestination({ lat, lng, label: address })
       })
-      .catch(() => {})
+      .catch(() => { if (!cancelled) setDestination(null) })
     return () => { cancelled = true }
   }, [activeTrip?.destination_address])
 
@@ -241,11 +222,15 @@ export default function DriverPage() {
         showToast(data.error || 'No se pudo actualizar tu estado')
         return
       }
-      setStatus(nextStatus)
+      // The server owns the final status (it can force `inactive` when the
+      // documents are not valid): mirror it instead of assuming.
+      const data = await res.json().catch(() => ({}))
+      const appliedStatus = typeof data?.status === 'string' ? data.status : nextStatus
+      setStatus(appliedStatus)
       setConfirmingOnline(false)
       if (!nextOnline) {
-        setGpsStatus('')
-        fetch('/api/driver/location', { method: 'DELETE' }).catch(() => {})
+        // The provider stops the GPS watch and clears the shared location.
+        showToast('Desconectado. No recibirás nuevas asignaciones.')
       } else {
         showToast('Conectado. Estás disponible para recibir servicios.')
       }
@@ -257,8 +242,13 @@ export default function DriverPage() {
     }
   }
 
+  /**
+   * License expiry is compared as a local calendar date: `new Date('YYYY-MM-DD')`
+   * is parsed as UTC midnight, which in Colombia (UTC-5) expired the license
+   * from 19:00 the previous day.
+   */
   const isLicenseExpired = Boolean(
-    driver?.license_expiry && new Date(driver.license_expiry).getTime() < Date.now(),
+    driver?.license_expiry && driver.license_expiry < new Date().toLocaleDateString('en-CA'),
   )
 
   const handlePanicTrigger = async () => {
@@ -281,8 +271,15 @@ export default function DriverPage() {
       if (res.ok) {
         setPanicSent(true)
         setPanicConfirm(false)
+        showToast('Alerta SOS enviada. Nuestro equipo fue notificado.')
+      } else {
+        setPanicConfirm(false)
+        showToast('No se pudo enviar la alerta SOS. Intentá de nuevo.')
       }
-    } catch { /* ignore */ }
+    } catch {
+      setPanicConfirm(false)
+      showToast('Error de red al enviar la alerta SOS')
+    }
   }
 
   const handleAction = async (assignmentId: number, action: 'accept' | 'decline') => {
@@ -330,6 +327,8 @@ export default function DriverPage() {
       const res = await fetch('/api/driver/profile', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
+        // Emergency contacts belong to operations (admin) and are not part of
+        // this form: sending them empty would erase the admin's data.
         body: JSON.stringify({ ...form, vip_compatible: form.vip_compatible }),
       })
       if (res.ok) {
@@ -506,7 +505,7 @@ export default function DriverPage() {
 
   const bottomSheet = isOnline && pendingOffer && !activeTrip ? (
     <div style={{
-      position: 'absolute', left: 16, right: 16, bottom: 100, zIndex: 100,
+      position: 'absolute', left: 16, right: 16, bottom: 'calc(100px + env(safe-area-inset-bottom))', zIndex: 100,
       pointerEvents: 'auto',
       padding: 20, borderRadius: 16,
       background: 'rgba(17, 19, 24, 0.96)',
@@ -564,7 +563,7 @@ export default function DriverPage() {
     </div>
   ) : activeTrip ? (
     <div style={{
-      position: 'absolute', left: 16, right: 16, bottom: 100, zIndex: 100,
+      position: 'absolute', left: 16, right: 16, bottom: 'calc(100px + env(safe-area-inset-bottom))', zIndex: 100,
       pointerEvents: 'auto',
       padding: 20, borderRadius: 16,
       background: 'rgba(17, 19, 24, 0.96)',
@@ -591,8 +590,8 @@ export default function DriverPage() {
         📍 {activeTrip.destination_address || 'Destino confirmado'}
       </div>
       <div style={{ display: 'flex', gap: 10 }}>
-        <button
-          onClick={() => window.open('/driver/assignments', '_blank')}
+        <Link
+          href="/driver/assignments"
           style={{
             flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
             height: 48, borderRadius: 12, background: '#3b82f6', color: '#fff',
@@ -601,7 +600,7 @@ export default function DriverPage() {
           }}
         >
           Gestionar Recorrido →
-        </button>
+        </Link>
         <button
           onClick={handlePanicTrigger}
           disabled={panicSent}
@@ -713,7 +712,7 @@ export default function DriverPage() {
 
       {/* ── BOTÓN FLOTANTE INICIAR / STOP ── */}
       <div style={{
-        position: 'absolute', bottom: 24, left: '50%', transform: 'translateX(-50%)',
+        position: 'absolute', bottom: 'calc(24px + env(safe-area-inset-bottom))', left: '50%', transform: 'translateX(-50%)',
         zIndex: 90, pointerEvents: 'none',
         display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8,
       }}>
@@ -729,16 +728,16 @@ export default function DriverPage() {
         )}
         <button
           onClick={handleToggleOnline}
-          disabled={togglingOnline || isLicenseExpired}
+          disabled={togglingOnline || (isLicenseExpired && !isOnline)}
           style={{
             pointerEvents: 'auto',
             minWidth: 168, padding: '16px 32px', borderRadius: 999,
-            border: `2px solid ${isLicenseExpired ? '#646880' : isOnline ? '#ef4450' : '#10b981'}`,
-            background: isLicenseExpired ? '#282b38' : isOnline ? '#ef4450' : '#10b981',
-            color: isLicenseExpired ? '#9ca0b0' : isOnline ? '#fff' : '#0b0d14',
+            border: `2px solid ${isLicenseExpired && !isOnline ? '#646880' : isOnline ? '#ef4450' : '#10b981'}`,
+            background: isLicenseExpired && !isOnline ? '#282b38' : isOnline ? '#ef4450' : '#10b981',
+            color: isLicenseExpired && !isOnline ? '#9ca0b0' : isOnline ? '#fff' : '#0b0d14',
             fontSize: 16, fontWeight: 800, letterSpacing: 0.8,
-            boxShadow: isLicenseExpired ? 'none' : isOnline ? '0 8px 28px rgba(239,68,80,0.45)' : '0 8px 28px rgba(16,185,129,0.45)',
-            cursor: (togglingOnline || isLicenseExpired) ? 'not-allowed' : 'pointer',
+            boxShadow: isLicenseExpired && !isOnline ? 'none' : isOnline ? '0 8px 28px rgba(239,68,80,0.45)' : '0 8px 28px rgba(16,185,129,0.45)',
+            cursor: (togglingOnline || (isLicenseExpired && !isOnline)) ? 'not-allowed' : 'pointer',
             transition: 'transform 150ms ease',
           }}
         >
@@ -762,7 +761,7 @@ export default function DriverPage() {
       {showAssignmentPanel && (
         <>
           <div style={{
-            position: 'absolute', bottom: 96, left: 0, right: 0,
+            position: 'absolute', bottom: 'calc(96px + env(safe-area-inset-bottom))', left: 0, right: 0,
             zIndex: 60, pointerEvents: 'auto',
             padding: '12px 24px',
             background: 'rgba(11, 13, 20, 0.4)',
@@ -789,9 +788,10 @@ export default function DriverPage() {
           </div>
 
           <div style={{
-            position: 'absolute', bottom: 152, left: 0, right: 0,
+            position: 'absolute', bottom: 'calc(152px + env(safe-area-inset-bottom))', left: 0, right: 0,
             zIndex: 70, pointerEvents: 'none',
             padding: '16px 24px', maxWidth: 500, margin: '0 auto',
+            maxHeight: 'calc(100vh - 300px)', overflowY: 'auto',
           }}>
             <div style={{ pointerEvents: 'auto' }}>
               {filteredAssignments.length === 0 ? (

@@ -41,6 +41,7 @@ export default function DriverMap({
 }: DriverMapProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<any>(null)
+  const leafletRef = useRef<any>(null)
   const driverMarkerRef = useRef<any>(null)
   const destinationMarkerRef = useRef<any>(null)
   const [mapReady, setMapReady] = useState(false)
@@ -69,6 +70,10 @@ export default function DriverMap({
         .addTo(map)
 
       mapRef.current = map
+      // Keep the module around: markers are created synchronously from it,
+      // otherwise two effect runs before the import resolves create two
+      // markers and leave one orphaned on the map.
+      leafletRef.current = leaflet
       setMapReady(true)
     })().catch(() => { /* map stays empty if tiles/leaflet fail to load */ })
 
@@ -78,6 +83,7 @@ export default function DriverMap({
         mapRef.current.remove()
         mapRef.current = null
       }
+      leafletRef.current = null
       driverMarkerRef.current = null
       destinationMarkerRef.current = null
     }
@@ -112,16 +118,15 @@ export default function DriverMap({
     const latLng: [number, number] = [position.lat, position.lng]
 
     if (!driverMarkerRef.current) {
-      import('leaflet').then((leaflet) => {
-        if (!mapRef.current) return
-        const icon = leaflet.divIcon({
-          className: 'driver-map-marker',
-          html: '<div class="driver-map-pulse"></div><div class="driver-map-dot"></div>',
-          iconSize: [30, 30],
-          iconAnchor: [15, 15],
-        })
-        driverMarkerRef.current = leaflet.marker(latLng, { icon, zIndexOffset: 1000 }).addTo(map)
-      }).catch(() => {})
+      const leaflet = leafletRef.current
+      if (!leaflet) return
+      const icon = leaflet.divIcon({
+        className: 'driver-map-marker',
+        html: '<div class="driver-map-pulse"></div><div class="driver-map-dot"></div>',
+        iconSize: [30, 30],
+        iconAnchor: [15, 15],
+      })
+      driverMarkerRef.current = leaflet.marker(latLng, { icon, zIndexOffset: 1000 }).addTo(map)
     } else {
       driverMarkerRef.current.setLatLng(latLng)
     }
@@ -151,18 +156,17 @@ export default function DriverMap({
     const label = destination.label || 'Destino'
 
     if (!destinationMarkerRef.current) {
-      import('leaflet').then((leaflet) => {
-        if (!mapRef.current) return
-        const icon = leaflet.divIcon({
-          className: 'driver-map-marker',
-          html: '<div class="driver-map-pin">B</div>',
-          iconSize: [30, 30],
-          iconAnchor: [15, 30],
-        })
-        const marker = leaflet.marker(latLng, { icon, zIndexOffset: 900 }).addTo(map)
-        marker.bindTooltip(label, { direction: 'top', offset: [0, -26] })
-        destinationMarkerRef.current = marker
-      }).catch(() => {})
+      const leaflet = leafletRef.current
+      if (!leaflet) return
+      const icon = leaflet.divIcon({
+        className: 'driver-map-marker',
+        html: '<div class="driver-map-pin">B</div>',
+        iconSize: [30, 30],
+        iconAnchor: [15, 30],
+      })
+      const marker = leaflet.marker(latLng, { icon, zIndexOffset: 900 }).addTo(map)
+      marker.bindTooltip(label, { direction: 'top', offset: [0, -26] })
+      destinationMarkerRef.current = marker
     } else {
       destinationMarkerRef.current.setLatLng(latLng)
       destinationMarkerRef.current.setTooltipContent(label)

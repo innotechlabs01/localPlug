@@ -57,12 +57,27 @@ export async function PUT(req: Request) {
       effectiveCategoryId = null
     }
 
+    // Emergency contacts are managed by the admin (operations). The driver
+    // portal has no inputs for them, so a profile save from the portal must
+    // NOT wipe them: only update the fields the client actually sent.
+    const emergencySets: string[] = []
+    const emergencyArgs: unknown[] = []
+    if (body.emergency_contact !== undefined) {
+      emergencySets.push('emergency_contact = ?')
+      emergencyArgs.push(emergency_contact || null)
+    }
+    if (body.emergency_phone !== undefined) {
+      emergencySets.push('emergency_phone = ?')
+      emergencyArgs.push(emergency_phone || null)
+    }
+    const emergencySql = emergencySets.length ? `, ${emergencySets.join(', ')}` : ''
+
     await db.execute({
       sql: `UPDATE drivers SET
         name = ?, phone = ?, email = ?, vehicle = ?, plate = ?, category = ?, vehicle_category_id = ?,
         languages = ?, experience_level = ?, photo_url = ?, notes = ?,
         license_number = ?, license_expiry = ?, bank_account = ?,
-        city = ?, vip_compatible = ?, emergency_contact = ?, emergency_phone = ?,
+        city = ?, vip_compatible = ?${emergencySql},
         profile_complete = 1, updated_at = datetime('now')
         WHERE id = ?`,
       args: [
@@ -70,7 +85,8 @@ export async function PUT(req: Request) {
         vehicle, plate, effectiveCategory, effectiveCategoryId,
         languages || 'Spanish', experience_level || 'Standard', photo_url || null, notes || null,
         license_number || null, license_expiry || null, bank_account || null,
-        city || null, vip_compatible ? 1 : 0, emergency_contact || null, emergency_phone || null,
+        city || null, vip_compatible ? 1 : 0,
+        ...emergencyArgs,
         result.driver.id,
       ],
     })
