@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useClerk } from '@clerk/nextjs'
 import { InactivityGuard } from '@/components/shared/InactivityGuard'
+import { useToast } from '@/lib/admin/toast-context'
 import {
   DriverProvider,
   DriverShellProvider,
@@ -62,6 +63,45 @@ const navLinks: NavLink[] = [
   },
 ]
 
+/**
+ * The driver portal rendered no toast notifications at all: every
+ * `showToast()` call (connection errors, failed uploads, network failures)
+ * updated the context and nobody drew it. The admin layout has its own
+ * viewport; the driver portal needs its own.
+ */
+function DriverToasts() {
+  const { toasts, removeToast } = useToast()
+  if (toasts.length === 0) return null
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      style={{
+        position: 'fixed', bottom: 'calc(16px + env(safe-area-inset-bottom))', right: 16,
+        zIndex: 300, display: 'flex', flexDirection: 'column', gap: 8, pointerEvents: 'none',
+      }}
+    >
+      {toasts.map(t => (
+        <div
+          key={t.id}
+          onClick={() => removeToast(t.id)}
+          style={{
+            pointerEvents: 'auto',
+            minWidth: 240, maxWidth: 360,
+            padding: '12px 16px', borderRadius: 12,
+            background: 'rgba(17, 19, 24, 0.96)',
+            border: '1px solid rgba(255,255,255,0.14)',
+            boxShadow: '0 12px 32px rgba(0,0,0,0.55)',
+            color: '#f0f2f5', fontSize: 13, cursor: 'pointer',
+          }}
+        >
+          {t.message}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export default function DriverLayout({ children }: { children: React.ReactNode }) {
   return (
     <DriverProvider>
@@ -109,10 +149,10 @@ function DriverShell({ children }: { children: React.ReactNode }) {
   const driverName = driver?.name || 'Conductor'
 
   return (
-    <div className="driver-app" style={{ display: 'flex', height: '100dvh', overflow: 'hidden', background: 'var(--bg-dark)' }}>
+    <div className="driver-app" style={{ display: 'flex', overflow: 'hidden', background: 'var(--bg-dark)' }}>
       {sidebarOpen && (
         <div
-          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 60 }}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 190 }}
           onClick={closeSidebar}
         />
       )}
@@ -124,7 +164,9 @@ function DriverShell({ children }: { children: React.ReactNode }) {
           top: 0,
           bottom: 0,
           left: 0,
-          zIndex: 70,
+          // Above the dashboard overlays (floating button z-index 90, bottom
+          // sheet 100) so the sidebar never renders under them on mobile.
+          zIndex: 200,
           width: 'var(--nav-width)',
           display: 'flex',
           flexDirection: 'column',
@@ -356,8 +398,8 @@ function DriverShell({ children }: { children: React.ReactNode }) {
 
         <main
           style={isMapView
-            ? { position: 'absolute', inset: 0, overflow: 'hidden', padding: 0, maxWidth: 'none', margin: 0 }
-            : { flex: 1, overflowY: 'auto', padding: 24, maxWidth: 1400, width: '100%', margin: '0 auto' }}
+            ? { position: 'absolute', inset: 0, overflow: 'hidden', padding: 0, maxWidth: 'none', margin: 0, zIndex: 0, isolation: 'isolate' }
+            : { flex: 1, overflowY: 'auto', padding: 24, maxWidth: 1400, width: '100%', margin: '0 auto', position: 'relative', zIndex: 0, isolation: 'isolate' }}
         >
           {children}
         </main>
@@ -365,7 +407,15 @@ function DriverShell({ children }: { children: React.ReactNode }) {
 
       <InactivityGuard signOutRedirectUrl="/sign-in/driver" />
 
+      <DriverToasts />
+
       <style>{`
+        .driver-app {
+          /* 100dvh keeps the map fullscreen when the mobile browser chrome
+             collapses; 100vh is the fallback for older WebViews. */
+          height: 100vh;
+          height: 100dvh;
+        }
         .driver-main {
           margin-left: var(--nav-width);
         }
@@ -373,7 +423,7 @@ function DriverShell({ children }: { children: React.ReactNode }) {
           .driver-sidebar {
             transform: translateX(-100%) !important;
           }
-          .driver-sidebar[data-open="true"] {
+          .driver-sidebar[data-open=true] {
             transform: translateX(0) !important;
           }
           .driver-mobile-menu-btn {

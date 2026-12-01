@@ -63,7 +63,9 @@ export async function GET() {
               o.arrival_date, o.arrival_time, o.destination_address, o.dispatch_status, o.status as order_status,
               pa.id as panic_alert_id, pa.note as panic_note, pa.created_at as panic_created_at
             FROM drivers d
-            LEFT JOIN driver_locations dl ON dl.driver_id = d.id AND dl.gps_consent = 1
+            LEFT JOIN driver_locations dl ON dl.driver_id = d.id
+              AND dl.gps_consent = 1
+              AND dl.updated_at >= datetime('now', '-2 minutes')
             LEFT JOIN orders o ON o.assigned_to = d.id AND o.dispatch_status IN ('assigned', 'en_route', 'picked_up')
             LEFT JOIN driver_panic_alerts pa ON pa.driver_id = d.id AND pa.status = 'active'
             WHERE d.status IN ('available', 'active', 'on_route', 'busy')
