@@ -1,5 +1,4 @@
 import type { Metadata } from 'next'
-import Head from 'next/head'
 import { cookies } from 'next/headers'
 import { ClerkProvider } from '@clerk/nextjs'
 import { Playfair_Display, Plus_Jakarta_Sans } from 'next/font/google'
@@ -42,6 +41,7 @@ export const metadata: Metadata = {
     icon: '/images/icon/icon.png',
     apple: '/images/icon/icon.png',
   },
+  manifest: '/manifest.webmanifest',
   openGraph: {
     type: 'website',
     locale: 'en_US',
@@ -192,9 +192,6 @@ export default async function RootLayout({
 
   return (
     <html lang={initialLang} suppressHydrationWarning className={`${playfairDisplay.variable} ${plusJakartaSans.variable}`}>
-      <Head>
-        <link rel="manifest" href="/manifest.webmanifest" />
-      </Head>
       <body className="min-h-screen bg-bg-dark font-body antialiased">
         <script
           type="application/ld+json"
