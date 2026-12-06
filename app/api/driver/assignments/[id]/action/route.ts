@@ -5,6 +5,7 @@ import { recordAudit } from '@/lib/driver/audit'
 import { accrueDriverPayout } from '@/lib/payout'
 import { emitEvent } from '@/lib/events-outbox'
 import { ensureRideDispatchSchema, isStaleOffer, sweepStaleRideOffers, type OfferState } from '@/lib/rides/offer-lifecycle'
+import { ONLINE_DRIVER_STATUSES } from '@/app/driver/driver-status'
 
 export const dynamic = 'force-dynamic'
 
@@ -79,6 +80,15 @@ export async function POST(
       return NextResponse.json(
         { error: `action is required. Allowed: ${Object.keys(ACTION_TO_STATUS).join(', ')}` },
         { status: 400 },
+      )
+    }
+
+    // A driver who stopped the shift (status inactive) must not pick up new
+    // work: STOP means "no requests, no assignments".
+    if (action === 'accept' && !ONLINE_DRIVER_STATUSES.includes(result.driver.status)) {
+      return NextResponse.json(
+        { error: 'Conectate de nuevo para aceptar servicios' },
+        { status: 409 },
       )
     }
 

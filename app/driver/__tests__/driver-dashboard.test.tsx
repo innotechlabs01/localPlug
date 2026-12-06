@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DriverProvider, DriverShellProvider } from '../driver-context'
 import DriverPage from '../page'
-import { ToastProvider, useToast } from '@/lib/admin/toast-context'
+import { DriverToasts } from '../layout'
+import { ToastProvider } from '@/lib/admin/toast-context'
 
 vi.mock('leaflet', () => {
   const marker = {
@@ -81,22 +82,13 @@ function jsonResponse(body: unknown, init?: { ok?: boolean; status?: number }) {
   } as unknown as Response
 }
 
-/** Renders the toast messages so assertions can target user-visible feedback. */
-function ToastProbe() {
-  const { toasts } = useToast()
-  return (
-    <div data-testid="toasts">
-      {toasts.map(t => <span key={t.id}>{t.message}</span>)}
-    </div>
-  )
-}
-
+/** Renders the real toast viewport of the driver portal. */
 function renderDashboard() {
   return render(
     <DriverProvider>
       <DriverShellProvider>
         <ToastProvider>
-          <ToastProbe />
+          <DriverToasts />
           <DriverPage />
         </ToastProvider>
       </DriverShellProvider>
@@ -148,6 +140,10 @@ describe('driver dashboard', () => {
   let panicOk: boolean
   let watchPosition: ReturnType<typeof vi.fn>
   let clearWatch: ReturnType<typeof vi.fn>
+  let watchCallbacks: {
+    onSuccess?: (position: GeolocationPosition) => void
+    onError?: (error: GeolocationPositionError) => void
+  }
 
   beforeEach(() => {
     currentDriver = { ...BASE_DRIVER }
@@ -155,7 +151,11 @@ describe('driver dashboard', () => {
     assignmentsFailAfterFirst = false
     listCallCount = 0
     panicOk = true
-    watchPosition = vi.fn(() => 42)
+    watchCallbacks = {}
+    watchPosition = vi.fn((onSuccess?: any, onError?: any) => {
+      watchCallbacks = { onSuccess, onError }
+      return 42
+    })
     clearWatch = vi.fn()
     Object.defineProperty(navigator, 'geolocation', {
       value: { watchPosition, clearWatch },
@@ -347,7 +347,51 @@ describe('driver dashboard', () => {
     await user.click(screen.getByRole('button', { name: /CONFIRMAR SOS/i }))
 
     await waitFor(() => {
-      expect(screen.getByTestId('toasts')).toHaveTextContent(/No se pudo enviar la alerta SOS/i)
+      expect(screen.getByRole('status')).toHaveTextContent(/No se pudo enviar la alerta SOS/i)
+    })
+  })
+
+  it('publishes the GPS position while the driver is on shift', async () => {
+    currentDriver = { ...BASE_DRIVER, status: 'available' }
+    renderDashboard()
+
+    await waitFor(() => {
+      expect(watchPosition).toHaveBeenCalled()
+    })
+
+    act(() => {
+      watchCallbacks.onSuccess?.({
+        coords: { latitude: 6.2088, longitude: -75.567, heading: 90, speed: 12, accuracy: 5 },
+      } as unknown as GeolocationPosition)
+    })
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([input, init]) =>
+        String(input instanceof Request ? input.url : input).includes('/api/driver/location') &&
+        (init as RequestInit | undefined)?.method === 'POST',
+      )
+      expect(call).toBeDefined()
+      const body = JSON.parse(String((call![1] as RequestInit).body))
+      expect(body.lat).toBeCloseTo(6.2088)
+      expect(body.lng).toBeCloseTo(-75.567)
+    })
+  })
+
+  it('tells the driver when the location permission is denied', async () => {
+    currentDriver = { ...BASE_DRIVER, status: 'available' }
+    renderDashboard()
+
+    await waitFor(() => {
+      expect(watchPosition).toHaveBeenCalled()
+    })
+
+    act(() => {
+      watchCallbacks.onError?.({ code: 1 } as GeolocationPositionError)
+    })
+
+    await waitFor(() => {
+      // Shown in the header subtitle and in the map banner.
+      expect(screen.getAllByText('Permiso de ubicación denegado').length).toBeGreaterThan(0)
     })
   })
 })

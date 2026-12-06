@@ -97,8 +97,12 @@ export default function DriverAssignmentsPage() {
 
   // The tab is only auto-selected once: afterwards the driver decides.
   const tabInitializedRef = useRef(false)
+  // Sequence guard: a slow poll must not overwrite a fresher list (for
+  // example, the reload that follows an accepted offer).
+  const fetchSeqRef = useRef(0)
 
   const fetchAssignments = useCallback(async () => {
+    const seq = ++fetchSeqRef.current
     try {
       const res = await fetch('/api/driver/my-assignments')
       if (!res.ok) {
@@ -108,6 +112,7 @@ export default function DriverAssignmentsPage() {
         return
       }
       const data = await res.json().catch(() => ({}))
+      if (seq !== fetchSeqRef.current) return
       const list: Assignment[] = Array.isArray(data.assignments) ? data.assignments : []
       setAssignments(list)
       setListError(null)
@@ -172,12 +177,15 @@ export default function DriverAssignmentsPage() {
   }
 
   const closeComplete = useCallback(() => {
+    // Closing mid-flight would let the upload finish on a closed dialog and
+    // leave the next one stuck on "Subiendo foto…".
+    if (uploadingProof || actionLoading === completingId) return
     setCompletingId(null)
     setParkingAnswer(null)
     setProofFile(null)
     setProofUrl(null)
     setModalError(null)
-  }, [])
+  }, [uploadingProof, actionLoading, completingId])
 
   const startComplete = (id: number) => {
     setCompletingId(id)
@@ -185,6 +193,7 @@ export default function DriverAssignmentsPage() {
     setProofFile(null)
     setProofUrl(null)
     setModalError(null)
+    setUploadingProof(false)
   }
 
   const handleComplete = async () => {
@@ -195,8 +204,13 @@ export default function DriverAssignmentsPage() {
     }
     setModalError(null)
     setActionLoading(completingId)
+    // If the driver closes or switches trips while the upload runs, the
+    // response must not write into the next dialog.
+    const requestId = completingId
     try {
-      let url: string | null = proofUrl
+      // The proof only belongs to the "yes" answer: switching to "no" must
+      // not persist a stale evidence URL.
+      let url: string | null = parkingAnswer === 'yes' ? proofUrl : null
       if (parkingAnswer === 'yes') {
         if (!url) {
           if (!proofFile) {
@@ -220,15 +234,18 @@ export default function DriverAssignmentsPage() {
         }
       }
 
-      const completed = await handleDriverAction(completingId, 'complete', undefined, {
+      const completed = await handleDriverAction(requestId, 'complete', undefined, {
         airport_parking: parkingAnswer === 'yes',
-        parking_proof_url: url,
+        parking_proof_url: parkingAnswer === 'yes' ? url : null,
       })
       if (!completed) {
         setModalError('No se pudo completar el viaje. Intentá de nuevo.')
         return
       }
-      closeComplete()
+      setCompletingId(null)
+      setParkingAnswer(null)
+      setProofFile(null)
+      setProofUrl(null)
     } catch {
       setUploadingProof(false)
       setModalError('Error de red al finalizar el viaje')
@@ -246,6 +263,24 @@ export default function DriverAssignmentsPage() {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [completingId, closeComplete])
+
+  // If the trip disappears or is cancelled while the dialog is open, the
+  // driver must not be able to upload evidence for a trip that no longer
+  // exists.
+  useEffect(() => {
+    if (completingId === null || uploadingProof || actionLoading === completingId) return
+    const assignment = assignments.find(a => a.id === completingId)
+    if (assignment && ACTIVE_ASSIGNMENT_STATUSES.includes(assignment.status) && !isOfferCancelled(assignment)) {
+      return
+    }
+    const gone = !assignment
+    setCompletingId(null)
+    setParkingAnswer(null)
+    setProofFile(null)
+    setProofUrl(null)
+    setModalError(null)
+    if (gone) showToast('El viaje ya no está disponible')
+  }, [assignments, completingId, uploadingProof, actionLoading, showToast])
 
   const filtered = assignments.filter((a) => {
     const tab = assignmentTabOf(a.status)
@@ -426,11 +461,13 @@ export default function DriverAssignmentsPage() {
                     <>
                       <button
                         onClick={() => handleDriverAction(a.id, 'accept')}
-                        disabled={actionLoading === a.id}
+                        disabled={actionLoading === a.id || !isOnline}
+                        title={isOnline ? undefined : 'Conectate para aceptar servicios'}
                         style={{
                           padding: '10px 20px', borderRadius: 12, border: 'none',
                           background: '#10b981', color: '#0b0d14', fontWeight: 700, fontSize: 13,
-                          cursor: 'pointer', opacity: actionLoading === a.id ? 0.6 : 1,
+                          cursor: isOnline ? 'pointer' : 'not-allowed',
+                          opacity: actionLoading === a.id || !isOnline ? 0.5 : 1,
                         }}
                       >
                         {actionLoading === a.id ? 'Procesando…' : 'Aceptar'}
@@ -441,7 +478,9 @@ export default function DriverAssignmentsPage() {
                         style={{
                           padding: '10px 20px', borderRadius: 12,
                           border: '1px solid rgba(239,68,80,0.5)', background: 'rgba(239,68,80,0.12)',
-                          color: '#ef4450', fontWeight: 600, fontSize: 13, cursor: 'pointer',
+                          color: '#ef4450', fontWeight: 600, fontSize: 13,
+                          cursor: actionLoading === a.id ? 'not-allowed' : 'pointer',
+                          opacity: actionLoading === a.id ? 0.6 : 1,
                         }}
                       >
                         Rechazar
@@ -449,14 +488,15 @@ export default function DriverAssignmentsPage() {
                     </>
                   )}
 
-                  {a.status === 'accepted' && (
+                  {(a.status === 'accepted' || a.status === 'confirmed_to_client') && (
                     <button
                       onClick={() => handleDriverAction(a.id, 'en_route')}
                       disabled={actionLoading === a.id}
                       style={{
                         padding: '10px 20px', borderRadius: 12, border: 'none',
                         background: '#3b82f6', color: '#fff', fontWeight: 700, fontSize: 13,
-                        cursor: 'pointer', opacity: actionLoading === a.id ? 0.6 : 1,
+                        cursor: actionLoading === a.id ? 'not-allowed' : 'pointer',
+                        opacity: actionLoading === a.id ? 0.6 : 1,
                       }}
                     >
                       {actionLoading === a.id ? 'Procesando…' : 'En camino'}
@@ -470,7 +510,8 @@ export default function DriverAssignmentsPage() {
                       style={{
                         padding: '10px 20px', borderRadius: 12, border: 'none',
                         background: '#3b82f6', color: '#fff', fontWeight: 700, fontSize: 13,
-                        cursor: 'pointer', opacity: actionLoading === a.id ? 0.6 : 1,
+                        cursor: actionLoading === a.id ? 'not-allowed' : 'pointer',
+                        opacity: actionLoading === a.id ? 0.6 : 1,
                       }}
                     >
                       {actionLoading === a.id ? 'Procesando…' : 'Recogí pasajero'}

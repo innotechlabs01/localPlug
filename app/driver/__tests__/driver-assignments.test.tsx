@@ -172,4 +172,79 @@ describe('driver assignments', () => {
     expect(await screen.findByText(/No se pudo completar el viaje/i)).toBeInTheDocument()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
+
+  it('blocks accepting an offer while the driver is disconnected', async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      if (url.includes('/api/driver/ensure')) {
+        return jsonResponse({ driver: { ...BASE_DRIVER, status: 'inactive' } })
+      }
+      if (url.includes('/api/driver/my-assignments')) {
+        return jsonResponse({ assignments: [{ ...ACTIVE_TRIP, id: 11, status: 'offered' }] })
+      }
+      if (url.includes('/api/realtime/events')) return jsonResponse({ events: [], cursor: 0 })
+      return jsonResponse({})
+    })
+
+    renderAssignments()
+
+    const acceptButton = await screen.findByRole('button', { name: 'Aceptar' })
+    expect(acceptButton).toBeDisabled()
+  })
+
+  it('uploads the parking photo and completes the trip with the evidence', async () => {
+    const user = userEvent.setup()
+    renderAssignments()
+
+    await user.click(await screen.findByRole('button', { name: /Finalizar viaje/i }))
+    await user.click(screen.getByRole('button', { name: /Sí, quedó en el parqueadero/i }))
+
+    const file = new File(['parking'], 'parqueadero.jpg', { type: 'image/jpeg' })
+    await user.upload(screen.getByLabelText('Foto del parqueadero'), file)
+    await user.click(screen.getByRole('button', { name: /Confirmar finalización/i }))
+
+    await waitFor(() => {
+      const upload = fetchMock.mock.calls.find(([input]) =>
+        String(input instanceof Request ? input.url : input).includes('/api/driver/parking-proof/upload'),
+      )
+      expect(upload).toBeDefined()
+    })
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([input]) =>
+        String(input instanceof Request ? input.url : input).includes('/api/driver/assignments/9/action'),
+      )
+      expect(call).toBeDefined()
+      const body = JSON.parse(String((call![1] as RequestInit).body))
+      expect(body.action).toBe('complete')
+      expect(body.metadata).toEqual({
+        airport_parking: true,
+        parking_proof_url: 'https://blob.example.com/proof.jpg',
+      })
+    })
+  })
+
+  it('does not attach a parking photo when the passenger was dropped elsewhere', async () => {
+    const user = userEvent.setup()
+    renderAssignments()
+
+    await user.click(await screen.findByRole('button', { name: /Finalizar viaje/i }))
+    await user.click(screen.getByRole('button', { name: /Sí, quedó en el parqueadero/i }))
+    const file = new File(['parking'], 'parqueadero.jpg', { type: 'image/jpeg' })
+    await user.upload(screen.getByLabelText('Foto del parqueadero'), file)
+
+    // The driver changes the answer after a failed attempt: the evidence
+    // uploaded for "yes" must not be attached to a "no" answer.
+    await user.click(screen.getByRole('button', { name: /No, lo dejé en el destino/i }))
+    await user.click(screen.getByRole('button', { name: /Confirmar finalización/i }))
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([input]) =>
+        String(input instanceof Request ? input.url : input).includes('/api/driver/assignments/9/action'),
+      )
+      expect(call).toBeDefined()
+      const body = JSON.parse(String((call![1] as RequestInit).body))
+      expect(body.metadata).toEqual({ airport_parking: false, parking_proof_url: null })
+    })
+  })
 })

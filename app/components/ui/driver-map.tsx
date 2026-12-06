@@ -26,6 +26,18 @@ function isValid(point: DriverMapPoint | null | undefined): point is DriverMapPo
 }
 
 /**
+ * Leaflet injects a string tooltip with `innerHTML`. The destination address
+ * comes from the customer's booking form, so a plain string would be a
+ * stored XSS in the driver's authenticated session. A text node is escaped
+ * by the DOM.
+ */
+function tooltipContent(label: string): HTMLElement {
+  const span = document.createElement('span')
+  span.textContent = label
+  return span
+}
+
+/**
  * Full-bleed Leaflet map for the driver portal.
  *
  * The previous implementation embedded OpenStreetMap through an iframe, which
@@ -44,7 +56,10 @@ export default function DriverMap({
   const leafletRef = useRef<any>(null)
   const driverMarkerRef = useRef<any>(null)
   const destinationMarkerRef = useRef<any>(null)
-  const [mapReady, setMapReady] = useState(false)
+  // A counter instead of a boolean: React Strict Mode remounts the effect,
+  // the second map is created with the flag already true and setting it
+  // again does not re-render, so the marker effects never ran for the new map.
+  const [mapVersion, setMapVersion] = useState(0)
 
   // Create the map once. Leaflet is loaded lazily because it touches `window`.
   useEffect(() => {
@@ -74,7 +89,7 @@ export default function DriverMap({
       // otherwise two effect runs before the import resolves create two
       // markers and leave one orphaned on the map.
       leafletRef.current = leaflet
-      setMapReady(true)
+      setMapVersion(v => v + 1)
     })().catch(() => { /* map stays empty if tiles/leaflet fail to load */ })
 
     return () => {
@@ -100,7 +115,7 @@ export default function DriverMap({
       window.clearTimeout(timer)
       window.removeEventListener('resize', invalidate)
     }
-  }, [mapReady])
+  }, [mapVersion])
 
   // Driver marker + optional follow.
   useEffect(() => {
@@ -137,7 +152,7 @@ export default function DriverMap({
       // Ignore sub-block GPS jitter so the map does not shake on every fix.
       if (drift > 0.0015) map.setView(latLng, map.getZoom(), { animate: true })
     }
-  }, [position?.lat, position?.lng, follow, mapReady])
+  }, [position?.lat, position?.lng, follow, mapVersion])
 
   // Destination marker for the active trip.
   useEffect(() => {
@@ -165,13 +180,13 @@ export default function DriverMap({
         iconAnchor: [15, 30],
       })
       const marker = leaflet.marker(latLng, { icon, zIndexOffset: 900 }).addTo(map)
-      marker.bindTooltip(label, { direction: 'top', offset: [0, -26] })
+      marker.bindTooltip(tooltipContent(label), { direction: 'top', offset: [0, -26] })
       destinationMarkerRef.current = marker
     } else {
       destinationMarkerRef.current.setLatLng(latLng)
-      destinationMarkerRef.current.setTooltipContent(label)
+      destinationMarkerRef.current.setTooltipContent(tooltipContent(label))
     }
-  }, [destination?.lat, destination?.lng, destination?.label, mapReady])
+  }, [destination?.lat, destination?.lng, destination?.label, mapVersion])
 
   return <div ref={containerRef} className={`h-full w-full ${className}`} aria-label="Mapa del conductor" />
 }
