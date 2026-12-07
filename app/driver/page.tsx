@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import Link from 'next/link'
 import { useEventStream } from '@/lib/use-event-stream'
 import { useToast } from '@/lib/admin/toast-context'
@@ -9,6 +9,7 @@ import { useDriverContext, useDriverShell } from './driver-context'
 import {
   ACTIVE_ASSIGNMENT_STATUSES,
   HISTORY_ASSIGNMENT_STATUSES,
+  ONLINE_DRIVER_STATUSES,
   isOfferCancelled,
   isPendingOffer,
 } from './driver-status'
@@ -85,6 +86,7 @@ export default function DriverPage() {
   const [panicSent, setPanicSent] = useState(false)
   const [confirmingOnline, setConfirmingOnline] = useState(false)
   const [destination, setDestination] = useState<{ lat: number; lng: number; label?: string } | null>(null)
+  const panicTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [form, setForm] = useState({
     name: '', phone: '', email: '', vehicle: '', plate: '', category: 'standard',
@@ -159,7 +161,7 @@ export default function DriverPage() {
     [assignments],
   )
   const activeTrip = useMemo(
-    () => assignments.find(a => ACTIVE_STATUSES.includes(a.status)) || null,
+    () => assignments.find(a => ACTIVE_STATUSES.includes(a.status) && !isOfferCancelled(a)) || null,
     [assignments],
   )
 
@@ -168,7 +170,16 @@ export default function DriverPage() {
   useEffect(() => {
     setPanicSent(false)
     setPanicConfirm(false)
+    if (panicTimerRef.current) {
+      clearTimeout(panicTimerRef.current)
+      panicTimerRef.current = null
+    }
   }, [activeTrip?.id])
+
+  // The panic confirmation timer must not outlive the page.
+  useEffect(() => () => {
+    if (panicTimerRef.current) clearTimeout(panicTimerRef.current)
+  }, [])
 
   // Live GPS runs in the portal provider (driver-context) so it survives
   // navigation to /driver/assignments while the driver stays on shift.
@@ -226,11 +237,16 @@ export default function DriverPage() {
       // documents are not valid): mirror it instead of assuming.
       const data = await res.json().catch(() => ({}))
       const appliedStatus = typeof data?.status === 'string' ? data.status : nextStatus
+      const appliedOnline = ONLINE_DRIVER_STATUSES.includes(appliedStatus)
       setStatus(appliedStatus)
       setConfirmingOnline(false)
-      if (!nextOnline) {
+      if (!appliedOnline) {
         // The provider stops the GPS watch and clears the shared location.
-        showToast('Desconectado. No recibirás nuevas asignaciones.')
+        showToast(
+          nextOnline
+            ? 'No pudimos conectarte: tu perfil tiene una restricción pendiente.'
+            : 'Desconectado. No recibirás nuevas asignaciones.',
+        )
       } else {
         showToast('Conectado. Estás disponible para recibir servicios.')
       }
@@ -254,8 +270,14 @@ export default function DriverPage() {
   const handlePanicTrigger = async () => {
     if (!panicConfirm) {
       setPanicConfirm(true)
-      setTimeout(() => setPanicConfirm(false), 6000)
+      // A pending timer from another trip must not cancel this confirmation.
+      if (panicTimerRef.current) clearTimeout(panicTimerRef.current)
+      panicTimerRef.current = setTimeout(() => setPanicConfirm(false), 6000)
       return
+    }
+    if (panicTimerRef.current) {
+      clearTimeout(panicTimerRef.current)
+      panicTimerRef.current = null
     }
     try {
       const res = await fetch('/api/driver/panic', {
@@ -263,8 +285,10 @@ export default function DriverPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId: activeTrip?.order_id || null,
-          lat: coords?.lat ?? 0,
-          lng: coords?.lng ?? 0,
+          // Without a fix, send null instead of (0,0): the panic route would
+          // store Null Island over the last real position of the driver.
+          lat: coords?.lat ?? null,
+          lng: coords?.lng ?? null,
           note: `Alerta SOS activada en viaje ${activeTrip?.booking_reference || ''}`,
         }),
       })
@@ -353,7 +377,7 @@ export default function DriverPage() {
     )
   }
 
-  if (error) {
+  if (error && !driver) {
     const isNotFound = error === 'driver_not_found'
     return (
       <div style={{ padding: 24, background: 'var(--bg)' }}>
@@ -636,7 +660,9 @@ export default function DriverPage() {
               background: 'rgba(11, 13, 20, 0.85)', color: '#fff',
               fontSize: 12, fontWeight: 600, backdropFilter: 'blur(8px)',
             }}>
-              {isOnline ? 'Obteniendo tu ubicación GPS…' : 'Conéctate para compartir tu ubicación'}
+              {isOnline
+                ? (gpsStatus || 'Obteniendo tu ubicación GPS…')
+                : 'Conéctate para compartir tu ubicación'}
             </div>
           </div>
         )}

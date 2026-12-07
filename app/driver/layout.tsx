@@ -69,7 +69,7 @@ const navLinks: NavLink[] = [
  * updated the context and nobody drew it. The admin layout has its own
  * viewport; the driver portal needs its own.
  */
-function DriverToasts() {
+export function DriverToasts() {
   const { toasts, removeToast } = useToast()
   if (toasts.length === 0) return null
   return (
@@ -285,7 +285,6 @@ function DriverShell({ children }: { children: React.ReactNode }) {
             </span>
             <span style={{
               fontSize: 11, color: 'var(--text-muted)',
-              transform: isOnline ? 'scaleX(1)' : 'scaleX(-1)',
             }}>
               {isOnline ? '● ONLINE' : '○ OFFLINE'}
             </span>
