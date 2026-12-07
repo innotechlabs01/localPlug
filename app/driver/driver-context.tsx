@@ -76,8 +76,16 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null)
   const [gpsStatus, setGpsStatus] = useState('')
   const watchActiveRef = useRef(false)
+  // A pending DELETE of the shared location can land after the first POST of
+  // the next session when the driver reconnects quickly, hiding a driver that
+  // is back on shift from the admin map.
+  const deleteControllerRef = useRef<AbortController | null>(null)
+  // Incremented every time the driver changes the shift status: a profile
+  // refresh started before the change must not overwrite the new status.
+  const statusSeqRef = useRef(0)
 
   const refresh = useCallback(async () => {
+    const statusSeq = statusSeqRef.current
     try {
       const res = await fetch('/api/driver/ensure', { cache: 'no-store' })
       const data = await res.json().catch(() => ({}))
@@ -93,8 +101,15 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
         return null
       }
       setError(null)
-      setDriver(data?.driver ?? null)
-      return (data?.driver ?? null) as DriverProfile | null
+      const next = (data?.driver ?? null) as DriverProfile | null
+      if (statusSeq !== statusSeqRef.current) {
+        // The driver changed the shift status while this request was in
+        // flight: take the fresh profile but keep the new status.
+        setDriver(prev => (next && prev ? { ...next, status: prev.status } : next))
+      } else {
+        setDriver(next)
+      }
+      return next
     } catch {
       setError('Failed to load profile')
       return null
@@ -108,10 +123,27 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
   }, [refresh])
 
   const setStatus = useCallback((status: string) => {
+    // Any refresh already in flight is now stale: it must not restore the
+    // status the driver just left behind.
+    statusSeqRef.current += 1
     setDriver(prev => (prev ? { ...prev, status } : prev))
   }, [])
 
   const isOnline = Boolean(driver && ONLINE_DRIVER_STATUSES.includes(driver.status))
+
+  /** Removes the shared position of the driver from the operations map. */
+  const clearSharedLocation = useCallback(() => {
+    // Only the latest intent matters: a previous DELETE still in flight is
+    // cancelled before starting a new one.
+    deleteControllerRef.current?.abort()
+    const controller = new AbortController()
+    deleteControllerRef.current = controller
+    fetch('/api/driver/location', { method: 'DELETE', signal: controller.signal })
+      .catch(() => {})
+      .finally(() => {
+        if (deleteControllerRef.current === controller) deleteControllerRef.current = null
+      })
+  }, [])
 
   /**
    * Live GPS lives in the portal provider (not in the dashboard page) so the
@@ -123,12 +155,17 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
       if (watchActiveRef.current) {
         watchActiveRef.current = false
         // Stop sharing the location when the driver explicitly disconnects.
-        fetch('/api/driver/location', { method: 'DELETE' }).catch(() => {})
+        clearSharedLocation()
       }
       setCoords(null)
       setGpsStatus('')
       return
     }
+
+    // The DELETE of the previous offline period must not land after the
+    // first POST of this session and hide the driver from the admin map.
+    deleteControllerRef.current?.abort()
+    deleteControllerRef.current = null
 
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
       setGpsStatus('GPS no disponible')
@@ -142,6 +179,7 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
 
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
+        if (controller.signal.aborted) return
         const { latitude, longitude, heading, speed, accuracy } = pos.coords
         setCoords({ lat: latitude, lng: longitude })
         setGpsStatus('GPS activo')
@@ -156,16 +194,22 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
           signal: controller.signal,
         })
           .then(res => {
-            if (res.status === 401) setGpsStatus('Sesión expirada')
+            if (controller.signal.aborted) return
+            if (res.status === 401) {
+              // The session expired: stop the watch instead of retrying every
+              // 15 seconds with a dead session.
+              watchActiveRef.current = false
+              navigator.geolocation.clearWatch(watchId)
+              setGpsStatus('Sesión expirada')
+            }
           })
           .catch(() => { /* aborted or transient: the next fix retries */ })
       },
       (err) => {
-        setGpsStatus(
-          err && (err as GeolocationPositionError).code === (err as GeolocationPositionError).PERMISSION_DENIED
-            ? 'Permiso de ubicación denegado'
-            : 'Sin señal GPS',
-        )
+        if (controller.signal.aborted) return
+        const code = (err as GeolocationPositionError | undefined)?.code
+        // PERMISSION_DENIED is 1 in the W3C spec.
+        setGpsStatus(code === 1 ? 'Permiso de ubicación denegado' : 'Sin señal GPS')
       },
       { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 },
     )
@@ -175,7 +219,18 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
       controller.abort()
       navigator.geolocation.clearWatch(watchId)
     }
-  }, [isOnline])
+  }, [isOnline, clearSharedLocation])
+
+  // Leaving the portal (logout) while on shift must stop the broadcast: the
+  // effect above only stops the watch when the shift status changes.
+  useEffect(() => {
+    return () => {
+      if (watchActiveRef.current) {
+        watchActiveRef.current = false
+        fetch('/api/driver/location', { method: 'DELETE', keepalive: true }).catch(() => {})
+      }
+    }
+  }, [])
 
   const value = useMemo<DriverContextValue>(
     () => ({

@@ -6,6 +6,7 @@ import { getEstimatedDurationMinutes } from '@/lib/dispatch/availability'
 import { getDriverFromSession } from '@/lib/driver/auth'
 import { emitEvent } from '@/lib/events-outbox'
 import { isStaleOffer, sweepStaleRideOffers, type OfferState } from '@/lib/rides/offer-lifecycle'
+import { ONLINE_DRIVER_STATUSES } from '@/app/driver/driver-status'
 
 export async function POST(
   req: Request,
@@ -14,7 +15,7 @@ export async function POST(
   try {
     // Allow webhook auth OR Clerk session auth
     const authError = requireWebhookAuth(req)
-    let driverSession: { driver: { id: number }; clerkId: string } | null = null
+    let driverSession: { driver: { id: number; status: string }; clerkId: string } | null = null
     if (authError) {
       // Try Clerk session
       const driverResult = await getDriverFromSession()
@@ -54,6 +55,15 @@ export async function POST(
     // If Clerk session (driver), verify they own this assignment
     if (driverSession && assignment.driver_id !== driverSession.driver.id) {
       return NextResponse.json({ error: 'Not your assignment' }, { status: 403 })
+    }
+
+    // A driver who stopped the shift (status inactive) must not pick up new
+    // work: STOP means "no requests, no assignments".
+    if (driverSession && !ONLINE_DRIVER_STATUSES.includes(driverSession.driver.status)) {
+      return NextResponse.json(
+        { error: 'Conectate de nuevo para aceptar servicios' },
+        { status: 409 },
+      )
     }
 
     if (assignment.status !== 'pending_acceptance') {
