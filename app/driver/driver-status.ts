@@ -17,7 +17,16 @@
 export const ONLINE_DRIVER_STATUSES = ['available', 'active', 'on_route', 'busy']
 
 export const PENDING_ASSIGNMENT_STATUSES = ['pending', 'pending_acceptance', 'offered']
-export const ACTIVE_ASSIGNMENT_STATUSES = ['accepted', 'confirmed', 'confirmed_to_client', 'en_route', 'in_progress']
+/**
+ * Assignment statuses the driver can still act on.
+ *
+ * These must stay aligned with `TRANSITIONS` in
+ * `app/api/driver/assignments/[id]/action/route.ts`: a status listed here
+ * that the API cannot move forward shows a button that always answers 409.
+ * `confirmed` is an ORDER status, not an assignment status, so it is not
+ * part of this set.
+ */
+export const ACTIVE_ASSIGNMENT_STATUSES = ['accepted', 'confirmed_to_client', 'en_route', 'in_progress']
 export const HISTORY_ASSIGNMENT_STATUSES = ['completed', 'cancelled', 'declined', 'expired']
 
 /** Order states that invalidate an offer: the trip no longer exists. */
