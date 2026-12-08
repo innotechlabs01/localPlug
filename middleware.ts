@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { clerkMiddleware, createRouteMatcher } from '@clerk/nextjs/server'
+import { publicOrigin } from '@/lib/public-origin'
 
 const isPublicRoute = createRouteMatcher([
   '/',
@@ -56,7 +57,7 @@ export default clerkMiddleware(
     if ((pathname === '/' || pathname.startsWith('/sign-in/')) && !new URL(req.url).searchParams.has('auth')) {
       const { userId } = await auth()
       if (userId) {
-        return NextResponse.redirect(new URL('/auth/callback', req.url))
+        return NextResponse.redirect(new URL('/auth/callback', publicOrigin(req)))
       }
     }
 
@@ -71,7 +72,7 @@ export default clerkMiddleware(
         const signInUrl = pathname.startsWith('/admin')
           ? '/sign-in/admin'
           : pathname.startsWith('/hotel') ? '/sign-in/hotel' : '/sign-in/driver'
-        return NextResponse.redirect(new URL(signInUrl, req.url))
+        return NextResponse.redirect(new URL(signInUrl, publicOrigin(req)))
       }
       return NextResponse.next()
     }

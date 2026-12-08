@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { getDb } from '@/lib/db'
+import { publicOrigin } from '@/lib/public-origin'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -19,7 +20,7 @@ export async function GET(req: Request) {
 
   if (!userId) {
     // No hay usuario autenticado, redirigir al sign-in correspondiente
-    return NextResponse.redirect(new URL(portal ? `/sign-in/${portal}` : '/sign-in/admin', req.url))
+    return NextResponse.redirect(new URL(portal ? `/sign-in/${portal}` : '/sign-in/admin', publicOrigin(req)))
   }
 
   try {
@@ -37,7 +38,7 @@ export async function GET(req: Request) {
 
     if (userRes.rows.length === 0) {
       // Usuario no encontrado en BD, redirigir a sign-in
-      return NextResponse.redirect(new URL('/sign-in/admin?auth=user_not_found', req.url))
+      return NextResponse.redirect(new URL('/sign-in/admin?auth=user_not_found', publicOrigin(req)))
     }
 
     const user = userRes.rows[0] as any
@@ -57,9 +58,9 @@ export async function GET(req: Request) {
 
     const destination = portalMap[roleName] || '/mis-reservas'
 
-    return NextResponse.redirect(new URL(destination, req.url))
+    return NextResponse.redirect(new URL(destination, publicOrigin(req)))
   } catch (error) {
     console.error('[Auth] Failed to resolve portal destination', error)
-    return NextResponse.redirect(new URL('/?auth=session_error', req.url))
+    return NextResponse.redirect(new URL('/?auth=session_error', publicOrigin(req)))
   }
 }
