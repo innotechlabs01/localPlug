@@ -15,6 +15,10 @@ vi.mock('@/lib/n8n/client', () => ({
   triggerAiChatMessage: (...args: any[]) => mockTriggerAiChatMessage(...args),
 }))
 
+vi.mock('@/lib/rate-limit', () => ({
+  applySecurity: vi.fn(async () => null),
+}))
+
 vi.mock('@/lib/i18n/server', () => ({
   t: (locale: string, key: string) => {
     if (key === 'chatWidget.startMessage') return '¡Hola! 👋 How can I help you today?'
