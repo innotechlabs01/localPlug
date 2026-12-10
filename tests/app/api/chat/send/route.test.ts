@@ -27,6 +27,10 @@ vi.mock('@/lib/services/ollama-service', () => ({
   generateOllamaResponse: (...args: any[]) => mockGenerateOllamaResponse(...args),
 }))
 
+vi.mock('@/lib/rate-limit', () => ({
+  applySecurity: vi.fn(async () => null),
+}))
+
 vi.mock('@/lib/i18n/server', () => ({
   t: (locale: string, key: string) => {
     const fallbacks: Record<string, string> = {
